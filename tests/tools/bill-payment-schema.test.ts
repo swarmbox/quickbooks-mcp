@@ -6,6 +6,7 @@ import { clearLookupCache } from "../../src/client/cache.js";
 import { toolDefinitions } from "../../src/tools/definitions.js";
 import { CREATE_LINKED_TXN_TYPES } from "../../src/tools/handlers/bill-payment-links.js";
 import { validateToolArguments, ToolArgumentError, type ToolSchema } from "../../src/tools/validate.js";
+import { oneRecord } from "./records-helpers.js";
 
 beforeEach(() => clearLookupCache());
 
@@ -16,8 +17,14 @@ function schema(): ToolSchema {
   return definition.inputSchema as unknown as ToolSchema;
 }
 
+function recordSchema(): ToolSchema {
+  const record = schema().properties?.records?.items;
+  assert.ok(record, "create_bill_payment declares no record schema");
+  return record;
+}
+
 function check(args: Record<string, unknown>): void {
-  validateToolArguments("create_bill_payment", schema(), args);
+  validateToolArguments("create_bill_payment", schema(), oneRecord(args));
 }
 
 const JE_LINK = { txn_type: "JournalEntry", txn_id: "300", amount: 100 };
@@ -30,7 +37,7 @@ describe("create_bill_payment schema", () => {
   });
 
   it("schema-required-and-enum — only txn_date is required and linked_txns items declare txn_type, txn_id and amount", () => {
-    const s = schema() as unknown as {
+    const s = recordSchema() as unknown as {
       required: string[];
       properties: Record<string, { items?: { properties: Record<string, { enum?: string[] }>; required: string[] } }>;
     };
@@ -45,7 +52,7 @@ describe("create_bill_payment schema", () => {
   });
 
   it("schema-enum-is-create-types — the txn_type enum is the create types and the descriptions state the Purchase refusal", () => {
-    const s = schema() as unknown as {
+    const s = recordSchema() as unknown as {
       properties: Record<string, { description?: string; items?: { properties: Record<string, { enum?: string[] }> } }>;
     };
     const enumValues = s.properties.linked_txns.items?.properties.txn_type.enum;
@@ -78,13 +85,12 @@ describe("create_bill_payment schema", () => {
     );
   });
 
-  it("schema-required-and-enum — declares every top-level parameter", () => {
-    const s = schema() as unknown as { properties: Record<string, unknown> };
+  it("schema-required-and-enum — declares every record parameter", () => {
+    const s = recordSchema() as unknown as { properties: Record<string, unknown> };
     assert.deepEqual(Object.keys(s.properties).sort(), [
       "bills",
       "credits",
       "doc_number",
-      "draft",
       "linked_txns",
       "memo",
       "payment_account",

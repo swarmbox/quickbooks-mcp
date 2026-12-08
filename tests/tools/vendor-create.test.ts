@@ -17,7 +17,9 @@ import assert from "node:assert/strict";
 import type QuickBooks from "node-quickbooks";
 
 import { clearLookupCache, getVendorCache, resolveVendorRef } from "../../src/client/index.js";
-import { handleCreateBill } from "../../src/tools/handlers/bill.js";
+import * as billHandlers from "../../src/tools/handlers/bill.js";
+import type { RecordsArgs, ToolResult } from "../../src/tools/records.js";
+import { oneRecord } from "./records-helpers.js";
 import { handleCreateVendor } from "../../src/tools/handlers/vendor.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
@@ -121,6 +123,9 @@ function fakeClient(options: FakeOptions = {}) {
 
 const create = (client: QuickBooks, args: Record<string, unknown>) =>
   handleCreateVendor(client, args as unknown as Parameters<typeof handleCreateVendor>[1]) as Promise<Result>;
+
+type RecordsHandler = (client: QuickBooks, args: RecordsArgs) => Promise<ToolResult>;
+const handleCreateBill = billHandlers.handleCreateBill as unknown as RecordsHandler;
 
 const textOf = (result: Result): string => result.content.map((c) => c.text).join("\n");
 
@@ -449,11 +454,11 @@ describe("create_vendor and the vendor cache", () => {
       draft: true,
     };
 
-    await handleCreateBill(fake.client, { ...bill, vendor_name: "North Produce" });
+    await handleCreateBill(fake.client, oneRecord({ ...bill, vendor_name: "North Produce" }));
     assert.equal(fake.vendorCacheLoads(), 1);
 
     await create(fake.client, { display_name: NAME, draft: false });
-    const preview = (await handleCreateBill(fake.client, { ...bill, vendor_name: NAME })) as Result;
+    const preview = (await handleCreateBill(fake.client, oneRecord({ ...bill, vendor_name: NAME }))) as Result;
 
     const lines = textOf(preview).split("\n").map((l) => l.trim());
     assert.ok(lines.includes("Vendor: Acme Supply"), lines.join("\n"));

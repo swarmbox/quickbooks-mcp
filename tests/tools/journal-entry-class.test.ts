@@ -19,6 +19,7 @@ import {
   handleEditJournalEntry,
   handleGetJournalEntry,
 } from "../../src/tools/handlers/journal-entry.js";
+import { oneRecord } from "./records-helpers.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
 type ToolResult = { content: Array<{ type: string; text: string }> };
@@ -116,12 +117,12 @@ const textOf = (result: ToolResult) => result.content[0].text;
 // Handler args are typed without class inputs until the feature lands; the
 // casts keep these tests compiling either way.
 const createArgs = (lines: unknown[], draft?: boolean) =>
-  ({ txn_date: "2026-01-15", ...(draft === undefined ? {} : { draft }), lines }) as unknown as Parameters<
+  oneRecord({ txn_date: "2026-01-15", ...(draft === undefined ? {} : { draft }), lines }) as unknown as Parameters<
     typeof handleCreateJournalEntry
   >[1];
 
 const editArgs = (lines: unknown[], draft?: boolean) =>
-  ({ id: "600", ...(draft === undefined ? {} : { draft }), lines }) as unknown as Parameters<
+  oneRecord({ id: "600", ...(draft === undefined ? {} : { draft }), lines }) as unknown as Parameters<
     typeof handleEditJournalEntry
   >[1];
 

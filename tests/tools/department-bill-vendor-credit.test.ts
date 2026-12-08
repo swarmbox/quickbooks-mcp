@@ -9,9 +9,11 @@ import assert from "node:assert/strict";
 import type QuickBooks from "node-quickbooks";
 
 import { clearLookupCache } from "../../src/client/index.js";
-import { handleCreateBill, handleEditBill } from "../../src/tools/handlers/bill.js";
-import { handleCreateVendorCredit } from "../../src/tools/handlers/vendor-credit.js";
+import * as billHandlers from "../../src/tools/handlers/bill.js";
+import * as vendorCreditHandlers from "../../src/tools/handlers/vendor-credit.js";
+import type { RecordsArgs, ToolResult } from "../../src/tools/records.js";
 import { departmentFinders } from "./department-fixtures.js";
+import { oneRecord } from "./records-helpers.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
 type Result = { content: Array<{ type: string; text: string }> };
@@ -69,12 +71,15 @@ function fakeClient(entity?: Record<string, unknown>) {
   return { client, sent };
 }
 
-const createBill = (client: QuickBooks, args: Record<string, unknown>) =>
-  handleCreateBill(client, args as unknown as Parameters<typeof handleCreateBill>[1]);
-const editBill = (client: QuickBooks, args: Record<string, unknown>) =>
-  handleEditBill(client, args as unknown as Parameters<typeof handleEditBill>[1]);
+type RecordsHandler = (client: QuickBooks, args: RecordsArgs) => Promise<ToolResult>;
+const handleCreateBill = billHandlers.handleCreateBill as unknown as RecordsHandler;
+const handleEditBill = billHandlers.handleEditBill as unknown as RecordsHandler;
+const handleCreateVendorCredit = vendorCreditHandlers.handleCreateVendorCredit as unknown as RecordsHandler;
+
+const createBill = (client: QuickBooks, args: Record<string, unknown>) => handleCreateBill(client, oneRecord(args));
+const editBill = (client: QuickBooks, args: Record<string, unknown>) => handleEditBill(client, oneRecord(args));
 const createCredit = (client: QuickBooks, args: Record<string, unknown>) =>
-  handleCreateVendorCredit(client, args as unknown as Parameters<typeof handleCreateVendorCredit>[1]);
+  handleCreateVendorCredit(client, oneRecord(args));
 
 const textOf = (result: Result): string => result.content.map(c => c.text).join("\n");
 

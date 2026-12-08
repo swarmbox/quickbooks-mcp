@@ -18,6 +18,7 @@ import {
   outputReport,
 } from "../../utils/index.js";
 import { BY_QBO_TYPE, LINK_TYPES } from "../../utils/entity-types.js";
+import { deleteEntityCall } from "./delete.js";
 
 // ---------------------------------------------------------------------------
 // Entity types an attachment can link to
@@ -584,7 +585,7 @@ export async function handleUploadAttachment(
       throw new Error(
         `The file was uploaded as attachment ${uploaded.Id}, but linking it failed: ${formatQboError(error)}\n` +
           `Attachment ${uploaded.Id} now exists unlinked. Repair it with edit_attachment (id ${uploaded.Id}), ` +
-          `or remove it with delete_entity (entity_type attachable, id ${uploaded.Id}).`
+          `or remove it with ${deleteEntityCall("attachable", uploaded.Id)}.`
       );
     }
   }
@@ -699,7 +700,7 @@ export async function handleEditAttachment(
   if (refs.length === 0) {
     throw new Error(
       `This edit would leave attachment ${current.Id} linked to nothing. Add a link with add_links, ` +
-        `or remove the attachment with delete_entity (entity_type attachable, id ${current.Id}).`
+        `or remove the attachment with ${deleteEntityCall("attachable", current.Id)}.`
     );
   }
 

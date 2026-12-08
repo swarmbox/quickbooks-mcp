@@ -5,7 +5,7 @@
 import { describe, it, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import type QuickBooks from "node-quickbooks";
-import { qboRequest } from "../../src/client/rest.js";
+import { qboRequest, qboSend } from "../../src/client/rest.js";
 
 // Invented fixtures only — this repository is public (CLAUDE.md).
 const client = {
@@ -66,5 +66,47 @@ describe("qboRequest", () => {
     assert.equal(seen?.url, "https://qbo.test/v3/company/123/vendor/1?foo=bar&minorversion=75");
     assert.equal(seen?.headers.Authorization, "Bearer SECRET-TOKEN-VALUE");
     assert.equal(seen?.headers.Accept, "application/json");
+  });
+});
+
+describe("qboSend", () => {
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  it("returns the status and parsed body of a faulted 400 without throwing", async () => {
+    const fault = { Fault: { Error: [{ Message: "Bad", code: "6000" }], type: "ValidationFault" } };
+    stubFetch(400, JSON.stringify(fault));
+    const result = await qboSend(client, "POST", "/batch?requestid=abc", { BatchItemRequest: [] });
+    assert.equal(result.status, 400);
+    assert.deepEqual(result.json, fault);
+    assert.equal(result.text, JSON.stringify(fault));
+  });
+
+  it("returns a non-JSON body as text with no json", async () => {
+    stubFetch(503, "<html>down</html>");
+    const result = await qboSend(client, "POST", "/batch", {});
+    assert.equal(result.status, 503);
+    assert.equal(result.json, undefined);
+    assert.equal(result.text, "<html>down</html>");
+  });
+
+  it("sends the body as JSON to the built URL", async () => {
+    let seen: { url: string; init: RequestInit } | undefined;
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      seen = { url, init };
+      return new Response("{}", { status: 200 });
+    }) as unknown as typeof fetch;
+    await qboSend(client, "POST", "/batch?requestid=abc", { a: 1 });
+    assert.equal(seen?.url, "https://qbo.test/v3/company/123/batch?requestid=abc&minorversion=75");
+    assert.equal(seen?.init.method, "POST");
+    assert.equal(seen?.init.body, JSON.stringify({ a: 1 }));
+  });
+
+  it("rejects only when fetch itself rejects", async () => {
+    globalThis.fetch = (async () => {
+      throw new TypeError("fetch failed");
+    }) as unknown as typeof fetch;
+    await assert.rejects(qboSend(client, "POST", "/batch", {}), /fetch failed/);
   });
 });

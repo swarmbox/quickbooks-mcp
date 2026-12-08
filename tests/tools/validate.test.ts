@@ -9,11 +9,19 @@ import {
   ToolArgumentError,
   type ToolSchema,
 } from "../../src/tools/validate.js";
+import { oneRecord } from "./records-helpers.js";
 
 function schemaFor(toolName: string): ToolSchema {
   const definition = toolDefinitions.find((t) => t.name === toolName);
   assert.ok(definition, `no tool definition named ${toolName}`);
   return definition.inputSchema as unknown as ToolSchema;
+}
+
+/** The schema of one record of a records-shaped write tool. */
+function recordSchema(toolName: string): ToolSchema {
+  const record = schemaFor(toolName).properties?.records?.items;
+  assert.ok(record, `${toolName} declares no record schema`);
+  return record;
 }
 
 function check(toolName: string, args: Record<string, unknown>): void {
@@ -40,13 +48,13 @@ const VALID_LINES = [
 describe("validateToolArguments", () => {
   it("accepts a well-formed call", () => {
     assert.doesNotThrow(() =>
-      check("create_journal_entry", {
+      check("create_journal_entry", oneRecord({
         txn_date: "2026-01-31",
         doc_number: "42",
         memo: "Fixture",
         lines: VALID_LINES,
         draft: true,
-      })
+      }))
     );
   });
 
@@ -62,20 +70,20 @@ describe("validateToolArguments", () => {
   // The failure this whole module exists for: a date under the wrong key is not
   // an error, it is a journal entry posted on today's date instead.
   it("rejects an unknown parameter and names the one that was meant", () => {
-    const message = rejection("create_journal_entry", {
+    const message = rejection("create_journal_entry", oneRecord({
       date: "2025-12-31",
       lines: VALID_LINES,
-    });
+    }));
     assert.match(message, /Unknown parameter "date"/);
     assert.match(message, /Did you mean "txn_date"\?/);
   });
 
   it("reports every unknown parameter in one pass", () => {
-    const message = rejection("edit_journal_entry", {
+    const message = rejection("edit_journal_entry", oneRecord({
       id: "1",
       date: "2025-12-31",
       journal_number: "42",
-    });
+    }));
     assert.match(message, /Unknown parameter "date".*Did you mean "txn_date"/);
     assert.match(message, /Unknown parameter "journal_number".*Did you mean "doc_number"/);
   });
@@ -96,8 +104,8 @@ describe("validateToolArguments", () => {
   });
 
   it("rejects a missing required parameter", () => {
-    const message = rejection("create_journal_entry", { lines: VALID_LINES });
-    assert.match(message, /Missing required parameter "txn_date"/);
+    const message = rejection("create_journal_entry", oneRecord({ lines: VALID_LINES }));
+    assert.match(message, /Missing required parameter "records\[0\]\.txn_date"/);
   });
 
   it("treats an explicit null as missing for a required parameter", () => {
@@ -106,31 +114,31 @@ describe("validateToolArguments", () => {
   });
 
   it("rejects an unknown parameter nested in a line, with its position", () => {
-    const message = rejection("create_journal_entry", {
+    const message = rejection("create_journal_entry", oneRecord({
       txn_date: "2026-01-31",
       lines: [VALID_LINES[0], { ...VALID_LINES[1], acount_name: "1000 Cash" }],
-    });
-    assert.match(message, /Unknown parameter "acount_name" at "lines\[1\]"/);
+    }));
+    assert.match(message, /Unknown parameter "acount_name" at "records\[0\]\.lines\[1\]"/);
     assert.match(message, /Did you mean "account_name"\?/);
   });
 
   it("rejects a required line field that is missing", () => {
-    const message = rejection("create_journal_entry", {
+    const message = rejection("create_journal_entry", oneRecord({
       txn_date: "2026-01-31",
       lines: [{ account_name: "4000 Sales", posting_type: "Credit" }],
-    });
-    assert.match(message, /Missing required parameter "lines\[0\]\.amount"/);
+    }));
+    assert.match(message, /Missing required parameter "records\[0\]\.lines\[0\]\.amount"/);
   });
 
   // Some MCP transports hand arrays over as JSON strings, and the write
   // handlers already parse them. Validation has to see through that too, or the
   // nested checks apply to half the calls.
   it("sees into an array delivered as a JSON string", () => {
-    const message = rejection("create_journal_entry", {
+    const message = rejection("create_journal_entry", oneRecord({
       txn_date: "2026-01-31",
       lines: JSON.stringify([{ ...VALID_LINES[0], dept: "North" }]),
-    });
-    assert.match(message, /Unknown parameter "dept" at "lines\[0\]"/);
+    }));
+    assert.match(message, /Unknown parameter "dept" at "records\[0\]\.lines\[0\]"/);
   });
 
   it("rejects an unknown key in a nested object parameter", () => {
@@ -145,18 +153,18 @@ describe("validateToolArguments", () => {
   // An edit whose every field was misspelled leaves nothing but the id, and
   // used to report success with a SyncToken that never advanced.
   it("rejects an edit with nothing to change", () => {
-    const message = rejection("edit_journal_entry", { id: "1", draft: false });
+    const message = rejection("edit_journal_entry", oneRecord({ id: "1", draft: false }));
     assert.match(message, /no fields to change/);
     assert.match(message, /txn_date, memo, doc_number, lines/);
   });
 
   it("allows an edit that changes exactly one field", () => {
-    assert.doesNotThrow(() => check("edit_journal_entry", { id: "1", memo: "Corrected" }));
+    assert.doesNotThrow(() => check("edit_journal_entry", oneRecord({ id: "1", memo: "Corrected" })));
   });
 
   it("does not treat a read tool's single argument as an edit", () => {
     assert.doesNotThrow(() => check("get_journal_entry", { id: "1" }));
-    assert.doesNotThrow(() => check("delete_entity", { entity_type: "journal_entry", id: "1" }));
+    assert.doesNotThrow(() => check("delete_entity", oneRecord({ entity_type: "journal_entry", id: "1" })));
   });
 
   it("validates every declared tool against its own documented example", () => {
@@ -171,6 +179,55 @@ describe("validateToolArguments", () => {
         );
       }
     }
+  });
+});
+
+const BILL_RECORD = {
+  vendor_name: "Acme Supply Co",
+  txn_date: "2026-01-31",
+  lines: [{ account_name: "6000 Supplies", amount: 100.0 }],
+};
+
+describe("records-shaped write tool arguments", () => {
+  it("validate-reports-record-paths: names the record that omits a field or misspells one", () => {
+    const { txn_date: _date, ...undated } = BILL_RECORD;
+    const { vendor_name, ...unnamed } = BILL_RECORD;
+    const message = rejection("create_bill", {
+      records: [BILL_RECORD, undated, { ...unnamed, vender_name: vendor_name }],
+    });
+    assert.match(message, /Missing required parameter "records\[1\]\.txn_date"/);
+    assert.match(message, /Unknown parameter "vender_name" at "records\[2\]".*Did you mean "vendor_name"\?/);
+    assert.doesNotMatch(message, /records\[0\]/);
+  });
+
+  it("validate-edit-noop-per-record: refuses an edit record with nothing to change, stringified or not", () => {
+    const records = [{ id: "800", memo: "Corrected" }, { id: "801" }];
+    for (const delivered of [records, JSON.stringify(records)]) {
+      const message = rejection("edit_bill", { records: delivered, draft: false });
+      assert.match(message, /records\[1\].*no fields to change|no fields to change.*records\[1\]/);
+      assert.doesNotMatch(message, /records\[0\]/);
+    }
+  });
+
+  it("validate-flat-shape-hint: answers a flat-shape call with one error showing the records shape", () => {
+    const message = rejection("create_bill", BILL_RECORD);
+    assert.match(message, /wrap/i);
+    assert.match(message, /"?records"?\s*:\s*\[\s*\{/);
+    assert.doesNotMatch(message, /Unknown parameter|Missing required parameter/);
+  });
+
+  it("validate-flat-shape-hint: covers a flat delete and a record key left beside stringified records", () => {
+    assert.match(rejection("delete_entity", { entity_type: "bill", id: "800", confirm: true }), /wrap/i);
+    assert.match(
+      rejection("create_bill", { records: JSON.stringify([BILL_RECORD]), memo: "Fixture" }),
+      /wrap/i
+    );
+  });
+
+  it("validate-flat-shape-hint: leaves a stray key no record declares as an ordinary unknown parameter", () => {
+    const message = rejection("create_bill", { records: [BILL_RECORD], dry_run: true });
+    assert.match(message, /Unknown parameter "dry_run"/);
+    assert.doesNotMatch(message, /wrap|Missing required parameter/i);
   });
 });
 
@@ -237,14 +294,14 @@ describe("suggestClosest", () => {
 // description updates.
 
 function lineProperties(toolName: string): Record<string, unknown> {
-  const schema = schemaFor(toolName) as unknown as {
+  const schema = recordSchema(toolName) as unknown as {
     properties: { lines: { items: { properties: Record<string, unknown> } } };
   };
   return schema.properties.lines.items.properties;
 }
 
 function lineRequired(toolName: string): string[] | undefined {
-  const schema = schemaFor(toolName) as unknown as {
+  const schema = recordSchema(toolName) as unknown as {
     properties: { lines: { items: { required?: string[] } } };
   };
   return schema.properties.lines.items.required;
@@ -296,20 +353,20 @@ describe("item and class line parameters", () => {
 
   it("accepts a bill line carrying an item and a class", () => {
     assert.doesNotThrow(() =>
-      check("create_bill", {
+      check("create_bill", oneRecord({
         vendor_name: "Acme Supply Co",
         txn_date: "2026-01-31",
         lines: [{ item_name: "Widget", class_name: "North", amount: 100.0 }],
-      })
+      }))
     );
   });
 
   it("still rejects an undeclared key on a bill line", () => {
-    const message = rejection("create_bill", {
+    const message = rejection("create_bill", oneRecord({
       vendor_name: "Acme Supply Co",
       txn_date: "2026-01-31",
       lines: [{ item_name: "Widget", itm_class: "North", amount: 100.0 }],
-    });
+    }));
     assert.match(message, /itm_class/);
   });
 });
@@ -339,13 +396,13 @@ describe("journal entry line class", () => {
 
   it("je-validator-accepts-class-line: class params pass validation on create and edit", () => {
     assert.doesNotThrow(() =>
-      check("create_journal_entry", {
+      check("create_journal_entry", oneRecord({
         txn_date: "2026-01-31",
         lines: [{ account_name: "6000", amount: 100, posting_type: "Debit", class_name: "North" }],
-      })
+      }))
     );
     assert.doesNotThrow(() =>
-      check("edit_journal_entry", { id: "600", lines: [{ line_id: "0", class_id: "" }] })
+      check("edit_journal_entry", oneRecord({ id: "600", lines: [{ line_id: "0", class_id: "" }] }))
     );
   });
 });

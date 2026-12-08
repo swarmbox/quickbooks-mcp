@@ -20,6 +20,8 @@ import {
   toQboRef,
 } from "../../client/index.js";
 import { buildQboUrl, validateAmount, toDollars, formatDollars, sumCents, outputReport, formatUpdateResult, resolveItemLineAmount } from "../../utils/index.js";
+import { runRecords } from "../records.js";
+import type { RecordPlan, RecordsArgs, RecordSpec, ToolResult } from "../records.js";
 
 interface CreateExpenseLine {
   account_id?: string;
@@ -57,29 +59,27 @@ interface ExpenseLineChange {
 // these lines take customer_name rather than entity_name/entity_type. The payee
 // (vendor, customer, or employee) is the header EntityRef.
 
-export async function handleCreateExpense(
-  client: QuickBooks,
-  args: {
-    payment_type: "Cash" | "Check" | "CreditCard";
-    payment_account: string;
-    txn_date: string;
-    entity_name?: string;
-    entity_id?: string;
-    entity_type?: string;
-    department_name?: string;
-    department_id?: string;
-    memo?: string;
-    doc_number?: string;
-    lines: CreateExpenseLine[];
-    draft?: boolean;
-  }
-): Promise<{ content: Array<{ type: string; text: string }> }> {
+type CreateExpenseRecord = {
+  payment_type: "Cash" | "Check" | "CreditCard";
+  payment_account: string;
+  txn_date: string;
+  entity_name?: string;
+  entity_id?: string;
+  entity_type?: string;
+  department_name?: string;
+  department_id?: string;
+  memo?: string;
+  doc_number?: string;
+  lines: CreateExpenseLine[];
+};
+
+async function planCreateExpense(client: QuickBooks, record: CreateExpenseRecord): Promise<RecordPlan> {
   const {
     payment_type, payment_account, txn_date,
     entity_name, entity_id, entity_type,
     department_name, department_id,
-    memo, doc_number, lines, draft = true,
-  } = args;
+    memo, doc_number, lines,
+  } = record;
 
   if (!lines || lines.length === 0) {
     throw new Error("At least one line is required");
@@ -242,7 +242,7 @@ export async function handleCreateExpense(
     }),
   };
 
-  if (draft) {
+  const preview = (): string => {
     const formatAccount = (l: typeof resolvedLines[0]) => {
       const num = l.account_num ? `${l.account_num} ` : "";
       return `${num}${l.account_name || l.account_id}`;
@@ -260,7 +260,7 @@ export async function handleCreateExpense(
       return `  ${label}${classStr}${custStr}: $${l.amount.toFixed(2)}${descStr}`;
     };
 
-    const preview = [
+    return [
       "DRAFT - Expense Preview",
       "",
       `Payment Type: ${payment_type}`,
@@ -277,35 +277,49 @@ export async function handleCreateExpense(
       "",
       "Set draft=false to create this expense.",
     ].join("\n");
-
-    return {
-      content: [{ type: "text", text: preview }],
-    };
-  }
-
-  // Create the expense
-  const result = await promisifyWrite<unknown>((cb) =>
-    client.createPurchase(purchaseObject, cb)
-  ) as { Id: string; DocNumber?: string };
-
-  const qboUrl = buildQboUrl("expense", "txnId", result.Id);
-
-  const response = [
-    "Expense Created!",
-    "",
-    `Payment Type: ${payment_type}`,
-    `Payment Account: ${paymentAcct.name}`,
-    `Payee: ${entityRef?.name || "(none)"}`,
-    `Ref no.: ${result.DocNumber || "(auto-assigned)"}`,
-    `Date: ${txn_date}`,
-    `Total: $${formatDollars(totalCents)}`,
-    "",
-    `View in QuickBooks: ${qboUrl}`,
-  ].join("\n");
-
-  return {
-    content: [{ type: "text", text: response }],
   };
+
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.createPurchase(purchaseObject, cb)
+    ) as Promise<Record<string, unknown>>;
+
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as { Id: string; DocNumber?: string };
+
+    const qboUrl = buildQboUrl("expense", "txnId", result.Id);
+
+    const response = [
+      "Expense Created!",
+      "",
+      `Payment Type: ${payment_type}`,
+      `Payment Account: ${paymentAcct.name}`,
+      `Payee: ${entityRef?.name || "(none)"}`,
+      `Ref no.: ${result.DocNumber || "(auto-assigned)"}`,
+      `Date: ${txn_date}`,
+      `Total: $${formatDollars(totalCents)}`,
+      "",
+      `View in QuickBooks: ${qboUrl}`,
+    ].join("\n");
+
+    return { text: response };
+  };
+
+  const identify = () =>
+    `Expense of $${formatDollars(totalCents)} to ${entityRef?.name || "(no payee)"} from ${paymentAcct.name} on ${txn_date}`;
+
+  return { body: purchaseObject, preview, send, report, identify };
+}
+
+const createExpenseSpec: RecordSpec<CreateExpenseRecord> = {
+  entity: "Purchase",
+  operation: "create",
+  gate: "draft",
+  plan: planCreateExpense,
+};
+
+export function handleCreateExpense(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, createExpenseSpec);
 }
 
 export async function handleGetExpense(
@@ -395,22 +409,20 @@ export async function handleGetExpense(
   return outputReport(`expense-${expense.Id}`, expense, lines.join('\n'));
 }
 
-export async function handleEditExpense(
-  client: QuickBooks,
-  args: {
-    id: string;
-    txn_date?: string;
-    memo?: string;
-    payment_account?: string;
-    department_name?: string;
-    entity_name?: string;
-    entity_id?: string;
-    entity_type?: string;
-    lines?: ExpenseLineChange[];
-    draft?: boolean;
-  }
-): Promise<{ content: Array<{ type: string; text: string }> }> {
-  const { id, txn_date, memo, payment_account, department_name, entity_name, entity_id, entity_type, lines: lineChanges, draft = true } = args;
+type EditExpenseRecord = {
+  id: string;
+  txn_date?: string;
+  memo?: string;
+  payment_account?: string;
+  department_name?: string;
+  entity_name?: string;
+  entity_id?: string;
+  entity_type?: string;
+  lines?: ExpenseLineChange[];
+};
+
+async function planEditExpense(client: QuickBooks, record: EditExpenseRecord): Promise<RecordPlan> {
+  const { id, txn_date, memo, payment_account, department_name, entity_name, entity_id, entity_type, lines: lineChanges } = record;
 
   // Fetch current Purchase
   const current = await promisify<unknown>((cb) =>
@@ -707,7 +719,7 @@ export async function handleEditExpense(
 
   const qboUrl = buildQboUrl("expense", "txnId", id);
 
-  if (draft) {
+  const preview = (): string => {
     const previewLines: string[] = [
       'DRAFT - Expense Edit Preview',
       '',
@@ -758,16 +770,32 @@ export async function handleEditExpense(
     previewLines.push('');
     previewLines.push('Set draft=false to apply these changes.');
 
-    return {
-      content: [{ type: "text", text: previewLines.join('\n') }],
-    };
-  }
-
-  const result = await promisifyWrite<unknown>((cb) =>
-    client.updatePurchase(updated, cb)
-  ) as { Id: string; SyncToken: string };
-
-  return {
-    content: [{ type: "text", text: formatUpdateResult("Expense", id, current.SyncToken, result.SyncToken, qboUrl) }],
+    return previewLines.join('\n');
   };
+
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.updatePurchase(updated, cb)
+    ) as Promise<Record<string, unknown>>;
+
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as { Id: string; SyncToken: string };
+
+    return { text: formatUpdateResult("Expense", id, current.SyncToken, result.SyncToken, qboUrl) };
+  };
+
+  const identify = () => `Expense ID ${id}`;
+
+  return { body: updated, preview, send, report, identify };
+}
+
+const editExpenseSpec: RecordSpec<EditExpenseRecord> = {
+  entity: "Purchase",
+  operation: "update",
+  gate: "draft",
+  plan: planEditExpense,
+};
+
+export function handleEditExpense(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, editExpenseSpec);
 }

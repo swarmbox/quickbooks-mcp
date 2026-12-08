@@ -17,6 +17,8 @@ import {
 import type { ResolvedEntityRef } from "../../client/index.js";
 import { buildQboUrl, validateAmount, toDollars, formatDollars, toCents, sumCents, outputReport, formatUpdateResult } from "../../utils/index.js";
 import type { AccountCache } from "../../types/index.js";
+import { runRecords } from "../records.js";
+import type { RecordPlan, RecordsArgs, RecordSpec, ToolResult } from "../records.js";
 
 // --- Interfaces ---
 
@@ -82,22 +84,20 @@ function accountRefFor(acctCache: AccountCache, name: string): { value: string; 
 
 // --- Handlers ---
 
-export async function handleCreateDeposit(
-  client: QuickBooks,
-  args: {
-    deposit_to_account: string;
-    txn_date: string;
-    lines: CreateDepositLineInput[];
-    department_name?: string;
-    department_id?: string;
-    memo?: string;
-    draft?: boolean;
-  }
-): Promise<{ content: Array<{ type: string; text: string }> }> {
+type CreateDepositRecord = {
+  deposit_to_account: string;
+  txn_date: string;
+  lines: CreateDepositLineInput[];
+  department_name?: string;
+  department_id?: string;
+  memo?: string;
+};
+
+async function planCreateDeposit(client: QuickBooks, record: CreateDepositRecord): Promise<RecordPlan> {
   const {
     deposit_to_account, txn_date, lines,
-    department_name, department_id, memo, draft = true,
-  } = args;
+    department_name, department_id, memo,
+  } = record;
 
   if (!lines || lines.length === 0) {
     throw new Error("At least one line is required");
@@ -186,8 +186,8 @@ export async function handleCreateDeposit(
     }),
   };
 
-  if (draft) {
-    const preview = [
+  const preview = (): string => {
+    return [
       "DRAFT - Deposit Preview",
       "",
       `Date: ${txn_date}`,
@@ -206,34 +206,49 @@ export async function handleCreateDeposit(
       "",
       "Set draft=false to create this deposit.",
     ].join("\n");
-
-    return {
-      content: [{ type: "text", text: preview }],
-    };
-  }
+  };
 
   // Create the deposit
-  const result = await promisifyWrite<unknown>((cb) =>
-    client.createDeposit(depositObject, cb)
-  ) as { Id: string };
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.createDeposit(depositObject, cb)
+    ) as Promise<Record<string, unknown>>;
 
-  const qboUrl = buildQboUrl("deposit", "txnId", result.Id);
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as { Id: string };
 
-  const response = [
-    "Deposit Created!",
-    "",
-    `ID: ${result.Id}`,
-    `Date: ${txn_date}`,
-    `Deposit To: ${depositToRef.name}`,
-    `Department: ${departmentRef?.name || "(none)"}`,
-    `Total: $${formatDollars(totalCents)}`,
-    "",
-    `View in QuickBooks: ${qboUrl}`,
-  ].join("\n");
+    const qboUrl = buildQboUrl("deposit", "txnId", result.Id);
 
-  return {
-    content: [{ type: "text", text: response }],
+    const response = [
+      "Deposit Created!",
+      "",
+      `ID: ${result.Id}`,
+      `Date: ${txn_date}`,
+      `Deposit To: ${depositToRef.name}`,
+      `Department: ${departmentRef?.name || "(none)"}`,
+      `Total: $${formatDollars(totalCents)}`,
+      "",
+      `View in QuickBooks: ${qboUrl}`,
+    ].join("\n");
+
+    return { text: response };
   };
+
+  const identify = () =>
+    `Deposit of $${formatDollars(totalCents)} to ${depositToRef.name} on ${txn_date}`;
+
+  return { body: depositObject, preview, send, report, identify };
+}
+
+const createDepositSpec: RecordSpec<CreateDepositRecord> = {
+  entity: "Deposit",
+  operation: "create",
+  gate: "draft",
+  plan: planCreateDeposit,
+};
+
+export function handleCreateDeposit(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, createDepositSpec);
 }
 
 export async function handleGetDeposit(
@@ -282,20 +297,18 @@ export async function handleGetDeposit(
   return outputReport(`deposit-${deposit.Id}`, deposit, lines.join('\n'));
 }
 
-export async function handleEditDeposit(
-  client: QuickBooks,
-  args: {
-    id: string;
-    txn_date?: string;
-    memo?: string;
-    deposit_to_account?: string;
-    department_name?: string;
-    lines?: DepositLineInput[];
-    draft?: boolean;
-    expected_total?: number;  // For fixing corrupted deposits - bypasses validation
-  }
-): Promise<{ content: Array<{ type: string; text: string }> }> {
-  const { id, txn_date, memo, deposit_to_account, department_name, lines: newLines, draft = true, expected_total } = args;
+type EditDepositRecord = {
+  id: string;
+  txn_date?: string;
+  memo?: string;
+  deposit_to_account?: string;
+  department_name?: string;
+  lines?: DepositLineInput[];
+  expected_total?: number;  // For fixing corrupted deposits - bypasses validation
+};
+
+async function planEditDeposit(client: QuickBooks, record: EditDepositRecord): Promise<RecordPlan> {
+  const { id, txn_date, memo, deposit_to_account, department_name, lines: newLines, expected_total } = record;
 
   // Fetch current Deposit
   const current = await promisify<unknown>((cb) =>
@@ -439,7 +452,7 @@ export async function handleEditDeposit(
 
   const qboUrl = buildQboUrl("deposit", "txnId", id);
 
-  if (draft) {
+  const preview = (): string => {
     const previewLines: string[] = [
       'DRAFT - Deposit Edit Preview',
       '',
@@ -488,16 +501,32 @@ export async function handleEditDeposit(
     previewLines.push('');
     previewLines.push('Set draft=false to apply these changes.');
 
-    return {
-      content: [{ type: "text", text: previewLines.join('\n') }],
-    };
-  }
-
-  const result = await promisifyWrite<unknown>((cb) =>
-    client.updateDeposit(updated, cb)
-  ) as { Id: string; SyncToken: string };
-
-  return {
-    content: [{ type: "text", text: formatUpdateResult("Deposit", id, current.SyncToken, result.SyncToken, qboUrl) }],
+    return previewLines.join('\n');
   };
+
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.updateDeposit(updated, cb)
+    ) as Promise<Record<string, unknown>>;
+
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as { Id: string; SyncToken: string };
+
+    return { text: formatUpdateResult("Deposit", id, current.SyncToken, result.SyncToken, qboUrl) };
+  };
+
+  const identify = () => `Deposit ID ${id}`;
+
+  return { body: updated, preview, send, report, identify };
+}
+
+const editDepositSpec: RecordSpec<EditDepositRecord> = {
+  entity: "Deposit",
+  operation: "update",
+  gate: "draft",
+  plan: planEditDeposit,
+};
+
+export function handleEditDeposit(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, editDepositSpec);
 }

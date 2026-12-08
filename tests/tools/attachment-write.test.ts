@@ -12,6 +12,7 @@ import {
 } from "../../src/tools/handlers/attachment.js";
 import { setOutputMode } from "../../src/utils/output.js";
 import { newAttemptRecord, withWriteTracking, type AttemptRecord } from "../../src/client/write-barrier.js";
+import { deleteEntityCall } from "../../src/tools/handlers/delete.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
 type ToolResult = { content: Array<{ text: string }> };
@@ -348,6 +349,7 @@ describe("upload_attachment", () => {
         assert.match(err.message, /edit_attachment/);
         assert.match(err.message, /delete_entity/);
         assert.match(err.message, /attachable/);
+        assert.ok(err.message.includes(deleteEntityCall("attachable", "501")), err.message);
         assert.match(err.message, /Invalid Reference Id/);
         assert.ok(!err.message.includes("eyJexample-secret-access-token"), "token leaked into the error");
         assert.doesNotMatch(err.message, /Authorization/i);
@@ -656,6 +658,7 @@ describe("edit_attachment", () => {
       (err: Error) => {
         assert.match(err.message, /delete_entity/);
         assert.match(err.message, /attachable/);
+        assert.ok(err.message.includes(deleteEntityCall("attachable", "11")), err.message);
         return true;
       }
     );

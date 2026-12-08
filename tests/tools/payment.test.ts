@@ -2,10 +2,15 @@ import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import type QuickBooks from "node-quickbooks";
 
-import { handleReceivePayment } from "../../src/tools/handlers/payment.js";
+import * as paymentHandlers from "../../src/tools/handlers/payment.js";
+import type { RecordsArgs, ToolResult } from "../../src/tools/records.js";
+import { oneRecord } from "./records-helpers.js";
 import { clearLookupCache } from "../../src/client/cache.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
+type RecordsHandler = (client: QuickBooks, args: RecordsArgs) => Promise<ToolResult>;
+
+const handleReceivePayment = paymentHandlers.handleReceivePayment as unknown as RecordsHandler;
 
 const ACCOUNTS = [
   { Id: "10", Name: "Checking", FullyQualifiedName: "1010 Checking", AcctNum: "1010", AccountType: "Bank", Classification: "Asset" },
@@ -58,9 +63,9 @@ beforeEach(() => clearLookupCache());
 describe("receive_payment — the draft preview", () => {
   it("shows what each invoice owes, what is applied, and what is left", async () => {
     const { client } = fakeClient();
-    const text = (await handleReceivePayment(client, {
+    const text = (await handleReceivePayment(client, oneRecord({
       ...base, invoices: [{ invoice_id: "100", amount: 100 }],
-    })).content[0].text;
+    }))).content[0].text;
 
     assert.match(text, /DRAFT/);
     assert.match(text, /open \$250\.00/);
@@ -70,13 +75,13 @@ describe("receive_payment — the draft preview", () => {
 
   it("does not record anything while drafting", async () => {
     const { client, sent } = fakeClient();
-    await handleReceivePayment(client, { ...base, invoices: [{ invoice_id: "100" }] });
+    await handleReceivePayment(client, oneRecord({ ...base, invoices: [{ invoice_id: "100" }] }));
     assert.equal(sent.length, 0);
   });
 
   it("names the QuickBooks default when no deposit account is given", async () => {
     const { client } = fakeClient();
-    const text = (await handleReceivePayment(client, { ...base, invoices: [{ invoice_id: "100" }] })).content[0].text;
+    const text = (await handleReceivePayment(client, oneRecord({ ...base, invoices: [{ invoice_id: "100" }] }))).content[0].text;
     assert.match(text, /Undeposited Funds/);
   });
 });
@@ -84,9 +89,9 @@ describe("receive_payment — the draft preview", () => {
 describe("receive_payment — what it applies", () => {
   it("defaults each line to the invoice's open balance", async () => {
     const { client, sent } = fakeClient();
-    await handleReceivePayment(client, {
+    await handleReceivePayment(client, oneRecord({
       ...base, draft: false, invoices: [{ invoice_id: "100" }, { invoice_id: "101" }],
-    });
+    }));
     const payment = sent[0] as { TotalAmt: number; Line: Array<{ Amount: number; LinkedTxn: Array<{ TxnId: string; TxnType: string }> }> };
     // 250 open on one, 40 remaining on the other — not its 100 total.
     assert.equal(payment.TotalAmt, 290);
@@ -96,16 +101,16 @@ describe("receive_payment — what it applies", () => {
 
   it("omits DepositToAccountRef entirely when not asked for", async () => {
     const { client, sent } = fakeClient();
-    await handleReceivePayment(client, { ...base, draft: false, invoices: [{ invoice_id: "100" }] });
+    await handleReceivePayment(client, oneRecord({ ...base, draft: false, invoices: [{ invoice_id: "100" }] }));
     assert.ok(!("DepositToAccountRef" in (sent[0] as object)));
   });
 
   it("carries the reference number and payment method through", async () => {
     const { client, sent } = fakeClient();
-    await handleReceivePayment(client, {
+    await handleReceivePayment(client, oneRecord({
       ...base, draft: false, invoices: [{ invoice_id: "100" }],
       payment_method: "Check", reference_no: "4471", memo: "July remittance",
-    });
+    }));
     const p = sent[0] as Record<string, unknown>;
     assert.equal(p.PaymentRefNum, "4471");
     assert.deepEqual(p.PaymentMethodRef, { value: "2", name: "Check" });
@@ -119,7 +124,7 @@ describe("receive_payment — what it refuses", () => {
     // neither the invoice nor whose it is.
     const { client } = fakeClient();
     const message = await reject(() =>
-      handleReceivePayment(client, { ...base, invoices: [{ invoice_id: "200" }] })
+      handleReceivePayment(client, oneRecord({ ...base, invoices: [{ invoice_id: "200" }] }))
     );
     assert.match(message, /belongs to customer "South Diner", not "North Cafe"/);
   });
@@ -127,7 +132,7 @@ describe("receive_payment — what it refuses", () => {
   it("refuses to apply more than an invoice owes", async () => {
     const { client } = fakeClient();
     const message = await reject(() =>
-      handleReceivePayment(client, { ...base, invoices: [{ invoice_id: "101", amount: 60 }] })
+      handleReceivePayment(client, oneRecord({ ...base, invoices: [{ invoice_id: "101", amount: 60 }] }))
     );
     assert.match(message, /exceeds open balance \$40\.00/);
   });
@@ -135,7 +140,7 @@ describe("receive_payment — what it refuses", () => {
   it("refuses an invoice that is already settled", async () => {
     const { client } = fakeClient();
     const message = await reject(() =>
-      handleReceivePayment(client, { ...base, invoices: [{ invoice_id: "102" }] })
+      handleReceivePayment(client, oneRecord({ ...base, invoices: [{ invoice_id: "102" }] }))
     );
     assert.match(message, /no open balance/);
   });
@@ -143,23 +148,23 @@ describe("receive_payment — what it refuses", () => {
   it("refuses a total smaller than what is being applied", async () => {
     const { client } = fakeClient();
     const message = await reject(() =>
-      handleReceivePayment(client, { ...base, invoices: [{ invoice_id: "100" }], amount: 200 })
+      handleReceivePayment(client, oneRecord({ ...base, invoices: [{ invoice_id: "100" }], amount: 200 }))
     );
     assert.match(message, /less than the \$250\.00 being applied/);
   });
 
   it("refuses with no invoices at all", async () => {
     const { client } = fakeClient();
-    assert.match(await reject(() => handleReceivePayment(client, { ...base, invoices: [] })), /At least one invoice/);
+    assert.match(await reject(() => handleReceivePayment(client, oneRecord({ ...base, invoices: [] }))), /At least one invoice/);
   });
 });
 
 describe("receive_payment — the deposit account", () => {
   it("takes a bank account", async () => {
     const { client, sent } = fakeClient();
-    await handleReceivePayment(client, {
+    await handleReceivePayment(client, oneRecord({
       ...base, draft: false, invoices: [{ invoice_id: "100" }], deposit_to_account: "1010",
-    });
+    }));
     assert.deepEqual((sent[0] as Record<string, unknown>).DepositToAccountRef, { value: "10", name: "1010 Checking" });
   });
 
@@ -167,18 +172,18 @@ describe("receive_payment — the deposit account", () => {
     // The Bank-type restriction that guards the money-moving tools would refuse
     // the product's own default, so this exception has to be real.
     const { client, sent } = fakeClient();
-    await handleReceivePayment(client, {
+    await handleReceivePayment(client, oneRecord({
       ...base, draft: false, invoices: [{ invoice_id: "100" }], deposit_to_account: "Undeposited Funds",
-    });
+    }));
     assert.deepEqual((sent[0] as Record<string, unknown>).DepositToAccountRef, { value: "4", name: "Undeposited Funds" });
   });
 
   it("refuses an account that is neither", async () => {
     const { client } = fakeClient();
     const message = await reject(() =>
-      handleReceivePayment(client, {
+      handleReceivePayment(client, oneRecord({
         ...base, invoices: [{ invoice_id: "100" }], deposit_to_account: "6000",
-      })
+      }))
     );
     assert.match(message, /No Bank-type account matches/);
   });
@@ -189,16 +194,16 @@ describe("receive_payment — overpayment", () => {
     // Confirmed against a live company: QBO accepts a payment larger than what
     // it settles and parks the remainder as an unapplied credit.
     const { client } = fakeClient();
-    const text = (await handleReceivePayment(client, {
+    const text = (await handleReceivePayment(client, oneRecord({
       ...base, invoices: [{ invoice_id: "101" }], amount: 100,
-    })).content[0].text;
+    }))).content[0].text;
     assert.match(text, /UNAPPLIED: \$60\.00/);
     assert.match(text, /North Cafe/);
   });
 
   it("says nothing about unapplied credit when everything is applied", async () => {
     const { client } = fakeClient();
-    const text = (await handleReceivePayment(client, { ...base, invoices: [{ invoice_id: "101" }] })).content[0].text;
+    const text = (await handleReceivePayment(client, oneRecord({ ...base, invoices: [{ invoice_id: "101" }] }))).content[0].text;
     assert.doesNotMatch(text, /UNAPPLIED/);
   });
 });

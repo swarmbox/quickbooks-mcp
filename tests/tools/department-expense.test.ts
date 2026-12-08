@@ -6,10 +6,16 @@ import assert from "node:assert/strict";
 import type QuickBooks from "node-quickbooks";
 
 import { clearLookupCache } from "../../src/client/index.js";
-import { handleCreateExpense, handleEditExpense } from "../../src/tools/handlers/expense.js";
+import * as expenseHandlers from "../../src/tools/handlers/expense.js";
+import type { RecordsArgs, ToolResult } from "../../src/tools/records.js";
 import { departmentFinders } from "./department-fixtures.js";
+import { oneRecord } from "./records-helpers.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
+type RecordsHandler = (client: QuickBooks, args: RecordsArgs) => Promise<ToolResult>;
+
+const handleCreateExpense = expenseHandlers.handleCreateExpense as unknown as RecordsHandler;
+const handleEditExpense = expenseHandlers.handleEditExpense as unknown as RecordsHandler;
 
 const ACCOUNTS = [
   { Id: "10", Name: "Checking", FullyQualifiedName: "Checking", AcctNum: "1000", AccountType: "Bank" },
@@ -60,7 +66,7 @@ beforeEach(() => clearLookupCache());
 describe("expense header department", () => {
   it("expense-edit-blank-department-clears: blank sends a cleared DepartmentRef", async () => {
     const { client, updated } = fakeClient();
-    await handleEditExpense(client, { id: "700", department_name: "", draft: false });
+    await handleEditExpense(client, oneRecord({ id: "700", department_name: "", draft: false }));
 
     assert.equal(updated.length, 1);
     assert.deepEqual(updated[0].DepartmentRef, { value: "" });
@@ -70,7 +76,7 @@ describe("expense header department", () => {
 
   it("expense-edit-omitted-department-keeps: no department argument adds no key", async () => {
     const { client, updated } = fakeClient();
-    await handleEditExpense(client, { id: "700", memo: "note", draft: false });
+    await handleEditExpense(client, oneRecord({ id: "700", memo: "note", draft: false }));
 
     assert.equal(updated.length, 1);
     assert.equal("DepartmentRef" in updated[0], false);
@@ -79,7 +85,7 @@ describe("expense header department", () => {
 
   it("expense-edit-clear-preview: a clear previews as North → (none)", async () => {
     const { client, updated } = fakeClient();
-    const result = await handleEditExpense(client, { id: "700", department_name: "", draft: true });
+    const result = await handleEditExpense(client, oneRecord({ id: "700", department_name: "", draft: true }));
 
     assert.equal(updated.length, 0);
     assert.match(result.content[0].text, /Department: North → \(none\)/);
@@ -87,14 +93,14 @@ describe("expense header department", () => {
 
   it("expense-create-whitespace-department-none: a single space sets no DepartmentRef", async () => {
     const { client, created } = fakeClient();
-    await handleCreateExpense(client, {
+    await handleCreateExpense(client, oneRecord({
       payment_type: "Check",
       payment_account: "1000",
       txn_date: "2026-01-15",
       department_name: " ",
       draft: false,
       lines: [{ amount: 100.0, account_name: "6000" }],
-    });
+    }));
 
     assert.equal(created.length, 1);
     assert.equal("DepartmentRef" in created[0], false);

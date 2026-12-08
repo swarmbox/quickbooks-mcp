@@ -195,6 +195,38 @@ function collect(
 }
 
 /**
+ * The error for a call that puts one record's fields at the top level of a
+ * records-shaped tool. Reported alone: the per-key unknown and missing errors
+ * the same call would raise all have this one fix.
+ */
+function flatShapeError(toolName: string, schema: ToolSchema, stray: string[]): ToolArgumentError {
+  const gate = Object.keys(schema.properties ?? {}).filter((key) => key !== "records");
+  const shape = [`"records": [{ ${stray.map((key) => `"${key}": …`).join(", ")} }]`, ...gate.map((key) => `"${key}": …`)];
+  return new ToolArgumentError(
+    `${toolName} takes each record's fields inside "records", not at the top level. ` +
+      `Wrap the payload in records: { ${shape.join(", ")} }.`
+  );
+}
+
+/** The refusal for an edit that names a record and nothing to change on it, or undefined. */
+function noFieldsError(
+  toolName: string,
+  schema: ToolSchema,
+  value: Record<string, unknown>,
+  where = ""
+): string | undefined {
+  const changed = Object.keys(value).filter(
+    (key) => !NON_MUTATING_EDIT_KEYS.has(key) && value[key] !== undefined
+  );
+  if (changed.length > 0) return undefined;
+  const changeable = Object.keys(schema.properties ?? {}).filter((key) => !NON_MUTATING_EDIT_KEYS.has(key));
+  return (
+    `${toolName} was called with no fields to change${where}. ` +
+    `Provide at least one of: ${changeable.join(", ")}.`
+  );
+}
+
+/**
  * Throw unless `args` matches the tool's declared input schema.
  *
  * Checks unknown keys and required keys, at every nesting level. Types and
@@ -209,24 +241,34 @@ export function validateToolArguments(
   if (!schema) return;
   const value = args ?? {};
   const errors: string[] = [];
+  // Declared only by the write tools that take several records at once.
+  const record = schema.properties?.records?.items;
+
+  if (record) {
+    const stray = Object.keys(value).filter(
+      (key) => !Object.hasOwn(schema.properties!, key) && Object.hasOwn(record.properties ?? {}, key)
+    );
+    if (stray.length > 0) throw flatShapeError(toolName, schema, stray);
+  }
 
   collect(toolName, schema, value, [], errors);
 
   // An edit addressed to a record with nothing to change is the same failure in
   // a different costume: every field misspelled leaves only `id`, and the write
   // still reports success. Catch it before the round trip.
-  if (errors.length === 0 && toolName.startsWith("edit_") && schema.properties) {
-    const changed = Object.keys(value).filter(
-      (key) => !NON_MUTATING_EDIT_KEYS.has(key) && value[key] !== undefined
-    );
-    if (changed.length === 0) {
-      const changeable = Object.keys(schema.properties).filter(
-        (key) => !NON_MUTATING_EDIT_KEYS.has(key)
-      );
-      errors.push(
-        `${toolName} was called with no fields to change. ` +
-          `Provide at least one of: ${changeable.join(", ")}.`
-      );
+  if (errors.length === 0 && toolName.startsWith("edit_")) {
+    if (record) {
+      const records = coerceForValidation(value.records);
+      if (Array.isArray(records)) {
+        records.forEach((item, index) => {
+          if (!isPlainObject(item)) return;
+          const error = noFieldsError(toolName, record, item, ` in records[${index}]`);
+          if (error) errors.push(error);
+        });
+      }
+    } else if (schema.properties) {
+      const error = noFieldsError(toolName, schema, value);
+      if (error) errors.push(error);
     }
   }
 

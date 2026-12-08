@@ -15,6 +15,8 @@ import {
   toQboRef,
 } from "../../client/index.js";
 import { buildQboUrl, validateAmount, toDollars, formatDollars, sumCents, outputReport, formatUpdateResult } from "../../utils/index.js";
+import { runRecords } from "../records.js";
+import type { RecordPlan, RecordsArgs, RecordSpec, ToolResult } from "../records.js";
 
 // As with bills: the header VendorRef is the vendor, and line-level attribution
 // is AccountBasedExpenseLineDetail.CustomerRef, which accepts customers only.
@@ -37,26 +39,24 @@ interface VendorCreditLineChange {
   delete?: boolean;
 }
 
-export async function handleCreateVendorCredit(
-  client: QuickBooks,
-  args: {
-    vendor_name?: string;
-    vendor_id?: string;
-    txn_date: string;
-    department_name?: string;
-    department_id?: string;
-    ap_account?: string;
-    memo?: string;
-    doc_number?: string;
-    lines: CreateVendorCreditLine[];
-    draft?: boolean;
-  }
-): Promise<{ content: Array<{ type: string; text: string }> }> {
+type CreateVendorCreditRecord = {
+  vendor_name?: string;
+  vendor_id?: string;
+  txn_date: string;
+  department_name?: string;
+  department_id?: string;
+  ap_account?: string;
+  memo?: string;
+  doc_number?: string;
+  lines: CreateVendorCreditLine[];
+};
+
+async function planCreateVendorCredit(client: QuickBooks, record: CreateVendorCreditRecord): Promise<RecordPlan> {
   const {
     vendor_name, vendor_id, txn_date,
     department_name, department_id, ap_account,
-    memo, doc_number, lines, draft = true,
-  } = args;
+    memo, doc_number, lines,
+  } = record;
 
   if (!lines || lines.length === 0) {
     throw new Error("At least one line is required");
@@ -157,13 +157,13 @@ export async function handleCreateVendorCredit(
     })),
   };
 
-  if (draft) {
+  const preview = (): string => {
     const formatAccount = (l: typeof resolvedLines[0]) => {
       const num = l.account_num ? `${l.account_num} ` : "";
       return `${num}${l.account_name || l.account_id}`;
     };
 
-    const preview = [
+    return [
       "DRAFT - Vendor Credit Preview",
       "",
       `Vendor: ${vendorRef.name}`,
@@ -181,33 +181,46 @@ export async function handleCreateVendorCredit(
       "",
       "Set draft=false to create this vendor credit.",
     ].join("\n");
-
-    return {
-      content: [{ type: "text", text: preview }],
-    };
-  }
-
-  // Create the vendor credit
-  const result = await promisifyWrite<unknown>((cb) =>
-    client.createVendorCredit(vcObject, cb)
-  ) as { Id: string; DocNumber?: string };
-
-  const qboUrl = buildQboUrl("vendorcredit", "txnId", result.Id);
-
-  const response = [
-    "Vendor Credit Created!",
-    "",
-    `Vendor: ${vendorRef.name}`,
-    `Ref no.: ${result.DocNumber || "(auto-assigned)"}`,
-    `Date: ${txn_date}`,
-    `Total: $${formatDollars(totalCents)}`,
-    "",
-    `View in QuickBooks: ${qboUrl}`,
-  ].join("\n");
-
-  return {
-    content: [{ type: "text", text: response }],
   };
+
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.createVendorCredit(vcObject, cb)
+    ) as Promise<Record<string, unknown>>;
+
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as { Id: string; DocNumber?: string };
+
+    const qboUrl = buildQboUrl("vendorcredit", "txnId", result.Id);
+
+    const response = [
+      "Vendor Credit Created!",
+      "",
+      `Vendor: ${vendorRef.name}`,
+      `Ref no.: ${result.DocNumber || "(auto-assigned)"}`,
+      `Date: ${txn_date}`,
+      `Total: $${formatDollars(totalCents)}`,
+      "",
+      `View in QuickBooks: ${qboUrl}`,
+    ].join("\n");
+
+    return { text: response };
+  };
+
+  const identify = () => `Vendor credit of $${formatDollars(totalCents)} from ${vendorRef.name} on ${txn_date}`;
+
+  return { body: vcObject, preview, send, report, identify };
+}
+
+const createVendorCreditSpec: RecordSpec<CreateVendorCreditRecord> = {
+  entity: "VendorCredit",
+  operation: "create",
+  gate: "draft",
+  plan: planCreateVendorCredit,
+};
+
+export function handleCreateVendorCredit(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, createVendorCreditSpec);
 }
 
 export async function handleGetVendorCredit(
@@ -278,19 +291,17 @@ export async function handleGetVendorCredit(
   return outputReport(`vendor-credit-${vc.Id}`, vc, lines.join('\n'));
 }
 
-export async function handleEditVendorCredit(
-  client: QuickBooks,
-  args: {
-    id: string;
-    vendor_name?: string;
-    txn_date?: string;
-    memo?: string;
-    doc_number?: string;
-    lines?: VendorCreditLineChange[];
-    draft?: boolean;
-  }
-): Promise<{ content: Array<{ type: string; text: string }> }> {
-  const { id, vendor_name, txn_date, memo, doc_number, lines: lineChanges, draft = true } = args;
+type EditVendorCreditRecord = {
+  id: string;
+  vendor_name?: string;
+  txn_date?: string;
+  memo?: string;
+  doc_number?: string;
+  lines?: VendorCreditLineChange[];
+};
+
+async function planEditVendorCredit(client: QuickBooks, record: EditVendorCreditRecord): Promise<RecordPlan> {
+  const { id, vendor_name, txn_date, memo, doc_number, lines: lineChanges } = record;
 
   // Fetch current VendorCredit
   const current = await promisify<unknown>((cb) =>
@@ -435,7 +446,7 @@ export async function handleEditVendorCredit(
 
   const qboUrl = buildQboUrl("vendorcredit", "txnId", id);
 
-  if (draft) {
+  const preview = (): string => {
     const previewLines: string[] = [
       'DRAFT - Vendor Credit Edit Preview',
       '',
@@ -467,16 +478,32 @@ export async function handleEditVendorCredit(
     previewLines.push('');
     previewLines.push('Set draft=false to apply these changes.');
 
-    return {
-      content: [{ type: "text", text: previewLines.join('\n') }],
-    };
-  }
-
-  const result = await promisifyWrite<unknown>((cb) =>
-    client.updateVendorCredit(updated, cb)
-  ) as { Id: string; SyncToken: string };
-
-  return {
-    content: [{ type: "text", text: formatUpdateResult("Vendor Credit", id, current.SyncToken, result.SyncToken, qboUrl) }],
+    return previewLines.join('\n');
   };
+
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.updateVendorCredit(updated, cb)
+    ) as Promise<Record<string, unknown>>;
+
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as { Id: string; SyncToken: string };
+
+    return { text: formatUpdateResult("Vendor Credit", id, current.SyncToken, result.SyncToken, qboUrl) };
+  };
+
+  const identify = () => `Vendor Credit ID ${id}`;
+
+  return { body: updated, preview, send, report, identify };
+}
+
+const editVendorCreditSpec: RecordSpec<EditVendorCreditRecord> = {
+  entity: "VendorCredit",
+  operation: "update",
+  gate: "draft",
+  plan: planEditVendorCredit,
+};
+
+export function handleEditVendorCredit(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, editVendorCreditSpec);
 }

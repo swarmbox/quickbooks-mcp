@@ -11,12 +11,15 @@ import assert from "node:assert/strict";
 import type QuickBooks from "node-quickbooks";
 
 import { clearLookupCache } from "../../src/client/index.js";
-import {
-  handleCreateSalesReceipt,
-  handleEditSalesReceipt,
-} from "../../src/tools/handlers/sales-receipt.js";
+import * as salesReceiptHandlers from "../../src/tools/handlers/sales-receipt.js";
+import type { RecordsArgs, ToolResult } from "../../src/tools/records.js";
+import { oneRecord } from "./records-helpers.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
+type RecordsHandler = (client: QuickBooks, args: RecordsArgs) => Promise<ToolResult>;
+
+const handleCreateSalesReceipt = salesReceiptHandlers.handleCreateSalesReceipt as unknown as RecordsHandler;
+const handleEditSalesReceipt = salesReceiptHandlers.handleEditSalesReceipt as unknown as RecordsHandler;
 
 const CUSTOMERS = [{ Id: "20", DisplayName: "South Depot" }];
 const ITEMS = [{ Id: "30", Name: "Widget", FullyQualifiedName: "Widget" }];
@@ -79,12 +82,12 @@ describe("sales receipt item lines", () => {
 
   it("accepts amount 100.00 at qty 3 and emits a reconciling UnitPrice", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateSalesReceipt(client, {
+    await handleCreateSalesReceipt(client, oneRecord({
       txn_date: "2026-01-15",
       customer_name: "South Depot",
       lines: [{ item_name: "Widget", amount: 100.0, qty: 3 }],
       draft: false,
-    });
+    }));
 
     const [line] = itemLines(sent.created[0]);
     assert.equal(line.Amount, 100);
@@ -98,11 +101,11 @@ describe("sales receipt item lines", () => {
 
   it("recomputes UnitPrice when an existing line amount changes at qty 3", async () => {
     const { client, sent } = fakeClient(RECEIPT_WITH_QTY_3);
-    await handleEditSalesReceipt(client, {
+    await handleEditSalesReceipt(client, oneRecord({
       id: "700",
       lines: [{ line_id: "1", amount: 12.0 }],
       draft: false,
-    });
+    }));
 
     const [line] = itemLines(sent.updated[0]);
     assert.equal(line.Amount, 12);
@@ -120,12 +123,12 @@ describe("sales receipt item lines", () => {
     const { client, sent } = fakeClient();
     await assert.rejects(
       () =>
-        handleCreateSalesReceipt(client, {
+        handleCreateSalesReceipt(client, oneRecord({
           txn_date: "2026-01-15",
           customer_name: "South Depot",
           lines: [{ item_name: "Widget", unit_price: 10.01, qty: 2.5 }],
           draft: false,
-        }),
+        })),
       /whole number of cents/,
     );
     assert.equal(sent.created.length, 0);

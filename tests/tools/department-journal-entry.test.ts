@@ -17,6 +17,7 @@ import {
   handleEditJournalEntry,
 } from "../../src/tools/handlers/journal-entry.js";
 import { departmentFinders } from "./department-fixtures.js";
+import { oneRecord } from "./records-helpers.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
 
@@ -87,12 +88,12 @@ type Line = Record<string, Record<string, unknown>>;
 const linesOf = (body: unknown) => (body as { Line: Line[] }).Line;
 
 const createArgs = (lines: unknown[]) =>
-  ({ txn_date: "2026-01-15", draft: false, lines }) as unknown as Parameters<
+  oneRecord({ txn_date: "2026-01-15", draft: false, lines }) as unknown as Parameters<
     typeof handleCreateJournalEntry
   >[1];
 
 const editArgs = (lines: unknown[]) =>
-  ({ id: "600", draft: false, lines }) as unknown as Parameters<
+  oneRecord({ id: "600", draft: false, lines }) as unknown as Parameters<
     typeof handleEditJournalEntry
   >[1];
 

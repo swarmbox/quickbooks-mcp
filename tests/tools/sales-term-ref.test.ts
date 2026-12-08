@@ -12,11 +12,18 @@ import assert from "node:assert/strict";
 import type QuickBooks from "node-quickbooks";
 
 import { clearLookupCache } from "../../src/client/index.js";
-import { handleCreateInvoice, handleEditInvoice, handleGetInvoice } from "../../src/tools/handlers/invoice.js";
+import * as invoiceHandlers from "../../src/tools/handlers/invoice.js";
+import { handleGetInvoice } from "../../src/tools/handlers/invoice.js";
 import { handleCreateCustomer, handleEditCustomer, handleGetCustomer } from "../../src/tools/handlers/customer.js";
+import type { RecordsArgs, ToolResult } from "../../src/tools/records.js";
+import { oneRecord } from "./records-helpers.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
 type Handler = (client: QuickBooks, args: Record<string, unknown>) => Promise<unknown>;
+type RecordsHandler = (client: QuickBooks, args: RecordsArgs) => Promise<ToolResult>;
+
+const handleCreateInvoice = invoiceHandlers.handleCreateInvoice as unknown as RecordsHandler;
+const handleEditInvoice = invoiceHandlers.handleEditInvoice as unknown as RecordsHandler;
 
 const TERMS = [
   { Id: "3", Name: "Net 30", Type: "STANDARD", DueDays: 30 },
@@ -93,13 +100,13 @@ const SITES: Array<{
 }> = [
   {
     label: "create_invoice",
-    handler: handleCreateInvoice as Handler,
+    handler: (client, args) => handleCreateInvoice(client, oneRecord(args)),
     args: BASE_INVOICE_ARGS,
     written: (s) => s.created,
   },
   {
     label: "edit_invoice",
-    handler: handleEditInvoice as Handler,
+    handler: (client, args) => handleEditInvoice(client, oneRecord(args)),
     args: { id: "900" },
     written: (s) => s.updated,
   },
@@ -176,7 +183,7 @@ describe("sales_term_ref on invoice and customer", () => {
 
     const preview = {
       invoice: text(
-        await handleEditInvoice(fakeClient({ invoice }).client, { id: "900", sales_term_ref: "Net 05", draft: true })
+        await handleEditInvoice(fakeClient({ invoice }).client, oneRecord({ id: "900", sales_term_ref: "Net 05", draft: true }))
       ),
       customer: text(
         await handleEditCustomer(fakeClient({ customer }).client, { id: "20", sales_term_ref: "Net 05", draft: true })

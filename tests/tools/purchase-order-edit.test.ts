@@ -17,6 +17,7 @@ import { handleEditPurchaseOrder } from "../../src/tools/handlers/purchase-order
 import { toolDefinitions } from "../../src/tools/definitions.js";
 import { isReadOnlyTool } from "../../src/tools/access.js";
 import { validateToolArguments, ToolArgumentError, type ToolSchema } from "../../src/tools/validate.js";
+import { oneRecord } from "./records-helpers.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
 type Result = { content: Array<{ type: string; text: string }>; isError?: boolean };
@@ -158,7 +159,7 @@ function fakeClient(options: FakeOptions = {}) {
 }
 
 const edit = (client: QuickBooks, args: Record<string, unknown>) =>
-  handleEditPurchaseOrder(client, args as unknown as Parameters<typeof handleEditPurchaseOrder>[1]) as Promise<Result>;
+  handleEditPurchaseOrder(client, oneRecord(args) as unknown as Parameters<typeof handleEditPurchaseOrder>[1]) as Promise<Result>;
 
 const textOf = (result: Result): string => result.content.map((c) => c.text).join("\n");
 const rowsOf = (result: Result): string[] => textOf(result).split("\n");
@@ -556,17 +557,19 @@ describe("edit_purchase_order schema", () => {
 
   it("offers no due date, terms, department or AP account, and refuses an edit with nothing to change", () => {
     const schema = definition().inputSchema as unknown as ToolSchema;
-    const properties = Object.keys(schema.properties ?? {});
+    const record = schema.properties?.records?.items;
+    assert.ok(record, "edit_purchase_order declares a record schema");
+    const properties = Object.keys(record.properties ?? {});
     for (const absent of ["due_date", "sales_term_ref", "department_name", "ap_account"]) {
       assert.ok(!properties.includes(absent), `${absent} must not be declared`);
     }
 
     assert.throws(
-      () => validateToolArguments("edit_purchase_order", schema, { id: "600", due_date: "2026-11-05" }),
+      () => validateToolArguments("edit_purchase_order", schema, oneRecord({ id: "600", due_date: "2026-11-05" })),
       (error: unknown) => error instanceof ToolArgumentError && /due_date/.test(error.message)
     );
-    assert.throws(() => validateToolArguments("edit_purchase_order", schema, { id: "600" }), ToolArgumentError);
-    assert.doesNotThrow(() => validateToolArguments("edit_purchase_order", schema, { id: "600", status: "Closed" }));
-    assert.deepEqual(schema.required, ["id"]);
+    assert.throws(() => validateToolArguments("edit_purchase_order", schema, oneRecord({ id: "600" })), ToolArgumentError);
+    assert.doesNotThrow(() => validateToolArguments("edit_purchase_order", schema, oneRecord({ id: "600", status: "Closed" })));
+    assert.deepEqual(record.required, ["id"]);
   });
 });

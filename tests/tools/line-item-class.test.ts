@@ -11,10 +11,18 @@ import assert from "node:assert/strict";
 import type QuickBooks from "node-quickbooks";
 
 import { clearLookupCache } from "../../src/client/index.js";
-import { handleCreateBill, handleEditBill, handleGetBill } from "../../src/tools/handlers/bill.js";
-import { handleCreateExpense, handleEditExpense } from "../../src/tools/handlers/expense.js";
+import * as billHandlers from "../../src/tools/handlers/bill.js";
+import { handleGetBill } from "../../src/tools/handlers/bill.js";
+import type { RecordsArgs, ToolResult } from "../../src/tools/records.js";
+import { oneRecord } from "./records-helpers.js";
+import * as expenseHandlers from "../../src/tools/handlers/expense.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
+type RecordsHandler = (client: QuickBooks, args: RecordsArgs) => Promise<ToolResult>;
+const handleCreateBill = billHandlers.handleCreateBill as unknown as RecordsHandler;
+const handleEditBill = billHandlers.handleEditBill as unknown as RecordsHandler;
+const handleCreateExpense = expenseHandlers.handleCreateExpense as unknown as RecordsHandler;
+const handleEditExpense = expenseHandlers.handleEditExpense as unknown as RecordsHandler;
 
 // Invented fixtures only — this repository is public (CLAUDE.md).
 const ACCOUNTS = [
@@ -150,10 +158,10 @@ beforeEach(() => {
 describe("item lines on create", () => {
   it("emits ItemBasedExpenseLineDetail and no account detail on a bill", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateBill(client, {
+    await handleCreateBill(client, oneRecord({
       ...BILL_BASE,
       lines: [{ item_name: "Widget", amount: 100.0 }],
-    });
+    }));
 
     const [line] = linesOf(sent.created[0]);
     assert.equal(line.DetailType, "ItemBasedExpenseLineDetail");
@@ -167,10 +175,10 @@ describe("item lines on create", () => {
 
   it("emits an item line on an expense too", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateExpense(client, {
+    await handleCreateExpense(client, oneRecord({
       ...EXPENSE_BASE,
       lines: [{ item_name: "Widget", amount: 40.0 }],
-    });
+    }));
 
     const [line] = linesOf(sent.created[0]);
     assert.equal(line.DetailType, "ItemBasedExpenseLineDetail");
@@ -180,10 +188,10 @@ describe("item lines on create", () => {
 
   it("resolves item_id as well as item_name", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateBill(client, {
+    await handleCreateBill(client, oneRecord({
       ...BILL_BASE,
       lines: [{ item_id: "51", amount: 100.0 }],
-    });
+    }));
 
     const [line] = linesOf(sent.created[0]);
     assert.deepEqual(line.ItemBasedExpenseLineDetail.ItemRef, {
@@ -195,10 +203,10 @@ describe("item lines on create", () => {
   it("rejects a line naming both an item and an account, naming the line", async () => {
     const { client } = fakeClient();
     const message = await rejection(() =>
-      handleCreateBill(client, {
+      handleCreateBill(client, oneRecord({
         ...BILL_BASE,
         lines: [{ item_name: "Widget", account_name: "Supplies", amount: 100.0 }],
-      })
+      }))
     );
     assert.match(message, /Line 1/);
     assert.match(message, /Widget/);
@@ -208,7 +216,7 @@ describe("item lines on create", () => {
   it("still requires one of an item or an account", async () => {
     const { client } = fakeClient();
     const message = await rejection(() =>
-      handleCreateBill(client, { ...BILL_BASE, lines: [{ amount: 100.0 }] })
+      handleCreateBill(client, oneRecord({ ...BILL_BASE, lines: [{ amount: 100.0 }] }))
     );
     assert.match(message, /item/i);
     assert.match(message, /account/i);
@@ -218,10 +226,10 @@ describe("item lines on create", () => {
 describe("class on create", () => {
   it("puts ClassRef inside an item line's detail", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateBill(client, {
+    await handleCreateBill(client, oneRecord({
       ...BILL_BASE,
       lines: [{ item_name: "Widget", class_name: "North", amount: 100.0 }],
-    });
+    }));
 
     const [line] = linesOf(sent.created[0]);
     assert.deepEqual(line.ItemBasedExpenseLineDetail.ClassRef, { value: "60", name: "North" });
@@ -229,10 +237,10 @@ describe("class on create", () => {
 
   it("puts ClassRef inside an account line's detail on an expense", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateExpense(client, {
+    await handleCreateExpense(client, oneRecord({
       ...EXPENSE_BASE,
       lines: [{ account_name: "Supplies", class_name: "South", amount: 25.0 }],
-    });
+    }));
 
     const [line] = linesOf(sent.created[0]);
     assert.equal(line.DetailType, "AccountBasedExpenseLineDetail");
@@ -241,13 +249,13 @@ describe("class on create", () => {
 
   it("carries class on both detail types within one expense", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateExpense(client, {
+    await handleCreateExpense(client, oneRecord({
       ...EXPENSE_BASE,
       lines: [
         { item_name: "Widget", class_name: "North", amount: 100.0 },
         { account_name: "Supplies", class_name: "North", amount: 25.0 },
       ],
-    });
+    }));
 
     const [itemLine, acctLine] = linesOf(sent.created[0]);
     assert.deepEqual(itemLine.ItemBasedExpenseLineDetail.ClassRef, { value: "60", name: "North" });
@@ -261,10 +269,10 @@ describe("item line arithmetic", () => {
     // the cent before comparing, so the full-precision quotient reconciles and a
     // round-to-cents derivation (33.33 x 3 = 99.99) would earn a 6070.
     const { client, sent } = fakeClient();
-    await handleCreateBill(client, {
+    await handleCreateBill(client, oneRecord({
       ...BILL_BASE,
       lines: [{ item_name: "Widget", amount: 100.0, qty: 3 }],
-    });
+    }));
 
     const [line] = linesOf(sent.created[0]);
     const detail = line.ItemBasedExpenseLineDetail;
@@ -279,10 +287,10 @@ describe("item line arithmetic", () => {
 
   it("derives Amount from qty and unit_price when amount is omitted", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateBill(client, {
+    await handleCreateBill(client, oneRecord({
       ...BILL_BASE,
       lines: [{ item_name: "Widget", qty: 4, unit_price: 25.0 }],
-    });
+    }));
 
     const [line] = linesOf(sent.created[0]);
     assert.equal(line.Amount, 100.0);
@@ -292,10 +300,10 @@ describe("item line arithmetic", () => {
   it("rejects a sub-cent amount from a fractional qty, naming the line", async () => {
     const { client } = fakeClient();
     const message = await rejection(() =>
-      handleCreateBill(client, {
+      handleCreateBill(client, oneRecord({
         ...BILL_BASE,
         lines: [{ item_name: "Widget", qty: 2.5, unit_price: 10.01 }],
-      })
+      }))
     );
     assert.match(message, /Line 1/);
   });
@@ -303,10 +311,10 @@ describe("item line arithmetic", () => {
   it("rejects a non-positive qty rather than emitting Infinity", async () => {
     const { client } = fakeClient();
     const message = await rejection(() =>
-      handleCreateBill(client, {
+      handleCreateBill(client, oneRecord({
         ...BILL_BASE,
         lines: [{ item_name: "Widget", amount: 100.0, qty: 0 }],
-      })
+      }))
     );
     assert.match(message, /Line 1/);
     assert.match(message, /qty/);
@@ -316,10 +324,10 @@ describe("item line arithmetic", () => {
 describe("account lines are unchanged by this feature", () => {
   it("emits the same bill payload as before for a plain account line", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateBill(client, {
+    await handleCreateBill(client, oneRecord({
       ...BILL_BASE,
       lines: [{ account_name: "Supplies", amount: 100.0, description: "Restock" }],
-    });
+    }));
 
     const [line] = linesOf(sent.created[0]);
     assert.equal(line.DetailType, "AccountBasedExpenseLineDetail");
@@ -335,10 +343,10 @@ describe("account lines are unchanged by this feature", () => {
     // bill.ts writes NotBillable on every line; expense.ts writes it only
     // alongside a CustomerRef. That divergence is deliberate.
     const { client, sent } = fakeClient();
-    await handleCreateExpense(client, {
+    await handleCreateExpense(client, oneRecord({
       ...EXPENSE_BASE,
       lines: [{ account_name: "Supplies", amount: 25.0 }],
-    });
+    }));
 
     const [line] = linesOf(sent.created[0]);
     assert.equal(line.AccountBasedExpenseLineDetail.BillableStatus, undefined);
@@ -346,10 +354,10 @@ describe("account lines are unchanged by this feature", () => {
 
   it("marks an expense item line NotBillable only alongside a customer", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateExpense(client, {
+    await handleCreateExpense(client, oneRecord({
       ...EXPENSE_BASE,
       lines: [{ item_name: "Widget", amount: 100.0, customer_name: "Northwind Trading" }],
-    });
+    }));
 
     const [line] = linesOf(sent.created[0]);
     const detail = line.ItemBasedExpenseLineDetail;
@@ -364,11 +372,11 @@ describe("editing a line preserves its detail type", () => {
     // AccountBasedExpenseLineDetail and bolt on an empty detail object, leaving
     // the original item detail behind — a malformed dual-detail line.
     const { client, sent } = fakeClient(BILL_WITH_ITEM_LINE);
-    await handleEditBill(client, {
+    await handleEditBill(client, oneRecord({
       id: "800",
       lines: [{ line_id: "1", amount: 120.0 }],
       draft: false,
-    });
+    }));
 
     const [line] = linesOf(sent.updated[0]);
     assert.equal(line.DetailType, "ItemBasedExpenseLineDetail");
@@ -381,11 +389,11 @@ describe("editing a line preserves its detail type", () => {
 
   it("does the same on an expense", async () => {
     const { client, sent } = fakeClient(EXPENSE_WITH_ITEM_LINE);
-    await handleEditExpense(client, {
+    await handleEditExpense(client, oneRecord({
       id: "700",
       lines: [{ line_id: "1", amount: 120.0 }],
       draft: false,
-    });
+    }));
 
     const [line] = linesOf(sent.updated[0]);
     assert.equal(line.DetailType, "ItemBasedExpenseLineDetail");
@@ -397,11 +405,11 @@ describe("editing a line preserves its detail type", () => {
     // Qty 3 is deliberate: a round-to-cents derivation of 100.00/3 yields 33.33,
     // whose product is 99.99, and QBO rejects that mismatch with fault 6070.
     const { client, sent } = fakeClient(BILL_WITH_ITEM_LINE);
-    await handleEditBill(client, {
+    await handleEditBill(client, oneRecord({
       id: "800",
       lines: [{ line_id: "1", amount: 100.0 }],
       draft: false,
-    });
+    }));
 
     const [line] = linesOf(sent.updated[0]);
     const detail = line.ItemBasedExpenseLineDetail;
@@ -426,11 +434,11 @@ describe("editing a line preserves its detail type", () => {
       }],
     };
     const { client, sent } = fakeClient(noQty);
-    await handleEditBill(client, {
+    await handleEditBill(client, oneRecord({
       id: "800",
       lines: [{ line_id: "1", amount: 45.0 }],
       draft: false,
-    });
+    }));
 
     const [line] = linesOf(sent.updated[0]);
     assert.equal(line.ItemBasedExpenseLineDetail.Qty, undefined);
@@ -451,7 +459,7 @@ describe("editing a line preserves its detail type", () => {
     };
     const { client } = fakeClient(zeroQty);
     const message = await rejection(() =>
-      handleEditBill(client, { id: "800", lines: [{ line_id: "1", amount: 45.0 }], draft: false })
+      handleEditBill(client, oneRecord({ id: "800", lines: [{ line_id: "1", amount: 45.0 }], draft: false }))
     );
     assert.match(message, /qty/i);
   });
@@ -460,11 +468,11 @@ describe("editing a line preserves its detail type", () => {
 describe("tri-state item and class on edit", () => {
   it("preserves the class when class_name is omitted and clears it on empty", async () => {
     const { client, sent } = fakeClient(BILL_WITH_ITEM_LINE);
-    await handleEditBill(client, {
+    await handleEditBill(client, oneRecord({
       id: "800",
       lines: [{ line_id: "1", description: "Restock" }],
       draft: false,
-    });
+    }));
     assert.deepEqual(linesOf(sent.updated[0])[0].ItemBasedExpenseLineDetail.ClassRef, {
       value: "60",
       name: "North",
@@ -472,11 +480,11 @@ describe("tri-state item and class on edit", () => {
 
     clearLookupCache();
     const second = fakeClient(BILL_WITH_ITEM_LINE);
-    await handleEditBill(second.client, {
+    await handleEditBill(second.client, oneRecord({
       id: "800",
       lines: [{ line_id: "1", class_name: "" }],
       draft: false,
-    });
+    }));
     assert.equal(
       linesOf(second.sent.updated[0])[0].ItemBasedExpenseLineDetail.ClassRef,
       undefined
@@ -485,11 +493,11 @@ describe("tri-state item and class on edit", () => {
 
   it("converts an item line to an account line when given account_name", async () => {
     const { client, sent } = fakeClient(BILL_WITH_ITEM_LINE);
-    await handleEditBill(client, {
+    await handleEditBill(client, oneRecord({
       id: "800",
       lines: [{ line_id: "1", account_name: "Supplies" }],
       draft: false,
-    });
+    }));
 
     const [line] = linesOf(sent.updated[0]);
     assert.equal(line.DetailType, "AccountBasedExpenseLineDetail");
@@ -505,22 +513,22 @@ describe("tri-state item and class on edit", () => {
   it("rejects clearing an item without naming an account to replace it", async () => {
     const { client } = fakeClient(BILL_WITH_ITEM_LINE);
     const message = await rejection(() =>
-      handleEditBill(client, {
+      handleEditBill(client, oneRecord({
         id: "800",
         lines: [{ line_id: "1", item_name: "" }],
         draft: false,
-      })
+      }))
     );
     assert.match(message, /account_name/);
   });
 
   it("adds a new item line on edit", async () => {
     const { client, sent } = fakeClient(BILL_WITH_ITEM_LINE);
-    await handleEditBill(client, {
+    await handleEditBill(client, oneRecord({
       id: "800",
       lines: [{ item_name: "Consulting Hours", amount: 50.0, class_name: "South" }],
       draft: false,
-    });
+    }));
 
     const lines = linesOf(sent.updated[0]);
     assert.equal(lines.length, 2);
@@ -535,7 +543,7 @@ describe("tri-state item and class on edit", () => {
 
   it("sends no Line key at all when the edit changes no lines", async () => {
     const { client, sent } = fakeClient(BILL_WITH_ITEM_LINE);
-    await handleEditBill(client, { id: "800", memo: "Just a memo", draft: false });
+    await handleEditBill(client, oneRecord({ id: "800", memo: "Just a memo", draft: false }));
 
     assert.equal((sent.updated[0] as Record<string, unknown>).Line, undefined);
     assert.equal((sent.updated[0] as Record<string, unknown>).sparse, true);
@@ -583,11 +591,11 @@ describe("converting a line's detail type keeps what both types share", () => {
 
   it("carries class and customer from item to account", async () => {
     const { client, sent } = fakeClient(ITEM_LINE_WITH_CUSTOMER);
-    await handleEditBill(client, {
+    await handleEditBill(client, oneRecord({
       id: "800",
       lines: [{ line_id: "1", account_name: "Supplies" }],
       draft: false,
-    });
+    }));
 
     const detail = linesOf(sent.updated[0])[0].AccountBasedExpenseLineDetail;
     assert.deepEqual(detail.ClassRef, { value: "60", name: "North" });
@@ -597,11 +605,11 @@ describe("converting a line's detail type keeps what both types share", () => {
 
   it("carries class and customer from account to item", async () => {
     const { client, sent } = fakeClient(ACCOUNT_LINE_WITH_CUSTOMER);
-    await handleEditBill(client, {
+    await handleEditBill(client, oneRecord({
       id: "800",
       lines: [{ line_id: "1", item_name: "Widget" }],
       draft: false,
-    });
+    }));
 
     const line = linesOf(sent.updated[0])[0];
     assert.equal(line.DetailType, "ItemBasedExpenseLineDetail");
@@ -614,11 +622,11 @@ describe("converting a line's detail type keeps what both types share", () => {
 
   it("still lets an explicit empty clear a carried ref during conversion", async () => {
     const { client, sent } = fakeClient(ITEM_LINE_WITH_CUSTOMER);
-    await handleEditBill(client, {
+    await handleEditBill(client, oneRecord({
       id: "800",
       lines: [{ line_id: "1", account_name: "Supplies", customer_name: "", class_name: "" }],
       draft: false,
-    });
+    }));
 
     const detail = linesOf(sent.updated[0])[0].AccountBasedExpenseLineDetail;
     assert.equal(detail.ClassRef, undefined);
@@ -636,11 +644,11 @@ describe("previews and reads show item and class", () => {
 
   it("shows the item, qty and class in a create draft preview", async () => {
     const { client } = fakeClient();
-    const preview = textOf(await handleCreateBill(client, {
+    const preview = textOf(await handleCreateBill(client, oneRecord({
       vendor_name: "Acme Supply Co",
       txn_date: "2026-01-31",
       lines: [{ item_name: "Widget", class_name: "North", amount: 90.0, qty: 3 }],
-    }));
+    })));
 
     assert.match(preview, /Item: Widget/);
     assert.match(preview, /Qty: 3/);
@@ -649,12 +657,12 @@ describe("previews and reads show item and class", () => {
 
   it("shows the class on an account line in a create draft preview", async () => {
     const { client } = fakeClient();
-    const preview = textOf(await handleCreateExpense(client, {
+    const preview = textOf(await handleCreateExpense(client, oneRecord({
       payment_type: "Check",
       payment_account: "Checking",
       txn_date: "2026-01-31",
       lines: [{ account_name: "Supplies", class_name: "South", amount: 25.0 }],
-    }));
+    })));
 
     assert.match(preview, /\[Class: South\]/);
   });
@@ -663,10 +671,10 @@ describe("previews and reads show item and class", () => {
     // The account-only guard this replaces skipped item lines silently, so the
     // preview showed nothing for the very line being changed.
     const { client } = fakeClient(BILL_WITH_ITEM_LINE);
-    const preview = textOf(await handleEditBill(client, {
+    const preview = textOf(await handleEditBill(client, oneRecord({
       id: "800",
       lines: [{ line_id: "1", amount: 120.0 }],
-    }));
+    })));
 
     assert.match(preview, /Item: Widget/);
     assert.match(preview, /\[Class: North\]/);

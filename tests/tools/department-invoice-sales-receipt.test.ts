@@ -11,18 +11,18 @@ import assert from "node:assert/strict";
 import type QuickBooks from "node-quickbooks";
 
 import { clearLookupCache } from "../../src/client/index.js";
-import {
-  handleCreateInvoice,
-  handleEditInvoice,
-} from "../../src/tools/handlers/invoice.js";
-import {
-  handleCreateSalesReceipt,
-  handleEditSalesReceipt,
-} from "../../src/tools/handlers/sales-receipt.js";
+import * as invoiceHandlers from "../../src/tools/handlers/invoice.js";
+import * as salesReceiptHandlers from "../../src/tools/handlers/sales-receipt.js";
+import type { RecordsArgs, ToolResult } from "../../src/tools/records.js";
 import { departmentFinders } from "./department-fixtures.js";
+import { oneRecord } from "./records-helpers.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
 type Handler = (client: QuickBooks, args: Record<string, unknown>) => Promise<unknown>;
+type RecordsHandler = (client: QuickBooks, args: RecordsArgs) => Promise<ToolResult>;
+
+/** A records handler called with one record's flat arguments. */
+const single = (handler: unknown): Handler => (client, args) => (handler as RecordsHandler)(client, oneRecord(args));
 
 const CUSTOMERS = [{ Id: "20", DisplayName: "South Depot" }];
 const ITEMS = [{ Id: "30", Name: "Widget", FullyQualifiedName: "Widget" }];
@@ -138,8 +138,8 @@ defineCases(
     preview: "invoice-edit-clear-preview: the preview shows North → (none)",
     whitespace: "invoice-create-whitespace-department-none: a one-space department_name sends no DepartmentRef",
   },
-  handleEditInvoice as Handler,
-  handleCreateInvoice as Handler,
+  single(invoiceHandlers.handleEditInvoice),
+  single(invoiceHandlers.handleCreateInvoice),
 );
 
 defineCases(
@@ -150,6 +150,6 @@ defineCases(
     preview: "sales-receipt-edit-clear-preview: the preview shows North → (none)",
     whitespace: "sales-receipt-create-whitespace-department-none: a one-space department_name sends no DepartmentRef",
   },
-  handleEditSalesReceipt as Handler,
-  handleCreateSalesReceipt as Handler,
+  single(salesReceiptHandlers.handleEditSalesReceipt),
+  single(salesReceiptHandlers.handleCreateSalesReceipt),
 );

@@ -2,10 +2,15 @@ import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import type QuickBooks from "node-quickbooks";
 
-import { handleCreateTransfer } from "../../src/tools/handlers/transfer.js";
+import * as transferHandlers from "../../src/tools/handlers/transfer.js";
 import { clearLookupCache } from "../../src/client/cache.js";
+import type { RecordsArgs, ToolResult } from "../../src/tools/records.js";
+import { oneRecord } from "./records-helpers.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
+type RecordsHandler = (client: QuickBooks, args: RecordsArgs) => Promise<ToolResult>;
+
+const handleCreateTransfer = transferHandlers.handleCreateTransfer as unknown as RecordsHandler;
 
 // "Operating Credit" is a Bank account whose name contains "Credit". A real
 // chart of accounts has one, which is why the account-type restriction matters:
@@ -46,9 +51,9 @@ beforeEach(() => clearLookupCache());
 describe("create_transfer — the draft preview", () => {
   it("says which way the money moves", async () => {
     const { client } = fakeClient();
-    const text = (await handleCreateTransfer(client, {
+    const text = (await handleCreateTransfer(client, oneRecord({
       ...base, from_account: "1010", to_account: "1020",
-    })).content[0].text;
+    }))).content[0].text;
 
     assert.match(text, /DRAFT/);
     assert.match(text, /From: 1010 Checking/);
@@ -59,7 +64,7 @@ describe("create_transfer — the draft preview", () => {
 
   it("records nothing while drafting", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateTransfer(client, { ...base, from_account: "1010", to_account: "1020" });
+    await handleCreateTransfer(client, oneRecord({ ...base, from_account: "1010", to_account: "1020" }));
     assert.equal(sent.length, 0);
   });
 });
@@ -67,9 +72,9 @@ describe("create_transfer — the draft preview", () => {
 describe("create_transfer — what it sends", () => {
   it("sends both refs and a positive amount", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateTransfer(client, {
+    await handleCreateTransfer(client, oneRecord({
       ...base, from_account: "1010", to_account: "1020", private_note: "sweep", draft: false,
-    });
+    }));
     assert.deepEqual(sent[0], {
       FromAccountRef: { value: "10", name: "1010 Checking" },
       ToAccountRef: { value: "11", name: "1020 Savings" },
@@ -81,15 +86,15 @@ describe("create_transfer — what it sends", () => {
 
   it("moves money to a credit card, which is how a paydown is recorded", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateTransfer(client, {
+    await handleCreateTransfer(client, oneRecord({
       ...base, from_account: "1010", to_account: "2100", draft: false,
-    });
+    }));
     assert.deepEqual((sent[0] as Record<string, unknown>).ToAccountRef, { value: "20", name: "2100 Company Card" });
   });
 
   it("omits the note when there is none", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateTransfer(client, { ...base, from_account: "1010", to_account: "1020", draft: false });
+    await handleCreateTransfer(client, oneRecord({ ...base, from_account: "1010", to_account: "1020", draft: false }));
     assert.ok(!("PrivateNote" in (sent[0] as object)));
   });
 });
@@ -100,7 +105,7 @@ describe("create_transfer — what it refuses", () => {
     // after the round trip and without naming the account.
     const { client } = fakeClient();
     const message = await reject(() =>
-      handleCreateTransfer(client, { ...base, from_account: "1010", to_account: "1010" })
+      handleCreateTransfer(client, oneRecord({ ...base, from_account: "1010", to_account: "1010" }))
     );
     assert.match(message, /both resolve to "1010 Checking"/);
   });
@@ -110,7 +115,7 @@ describe("create_transfer — what it refuses", () => {
     // same string and are the same account.
     const { client } = fakeClient();
     const message = await reject(() =>
-      handleCreateTransfer(client, { ...base, from_account: "1010", to_account: "Checking" })
+      handleCreateTransfer(client, oneRecord({ ...base, from_account: "1010", to_account: "Checking" }))
     );
     assert.match(message, /must move money between two different accounts/);
   });
@@ -118,7 +123,7 @@ describe("create_transfer — what it refuses", () => {
   it("refuses an account that is neither a bank nor a card", async () => {
     const { client } = fakeClient();
     const message = await reject(() =>
-      handleCreateTransfer(client, { ...base, from_account: "6000", to_account: "1010" })
+      handleCreateTransfer(client, oneRecord({ ...base, from_account: "6000", to_account: "1010" }))
     );
     assert.match(message, /must name a Bank or Credit Card account/);
   });
@@ -127,7 +132,7 @@ describe("create_transfer — what it refuses", () => {
     const { client } = fakeClient();
     for (const amount of [0, -5]) {
       const message = await reject(() =>
-        handleCreateTransfer(client, { ...base, amount, from_account: "1010", to_account: "1020" })
+        handleCreateTransfer(client, oneRecord({ ...base, amount, from_account: "1010", to_account: "1020" }))
       );
       assert.match(message, /must be positive/);
     }
@@ -138,9 +143,9 @@ describe("create_transfer — what it refuses", () => {
     // Id, which elsewhere is a separate account_id parameter. A transfer takes
     // one parameter per side, so an id is a last resort here.
     const { client, sent } = fakeClient();
-    await handleCreateTransfer(client, {
+    await handleCreateTransfer(client, oneRecord({
       ...base, from_account: "20", to_account: "1010", draft: false,
-    });
+    }));
     assert.deepEqual((sent[0] as Record<string, unknown>).FromAccountRef, { value: "20", name: "2100 Company Card" });
   });
 
@@ -148,16 +153,16 @@ describe("create_transfer — what it refuses", () => {
     // "1010" is Checking's account number and nobody's id; it must not be
     // reinterpreted as one.
     const { client, sent } = fakeClient();
-    await handleCreateTransfer(client, {
+    await handleCreateTransfer(client, oneRecord({
       ...base, from_account: "1010", to_account: "20", draft: false,
-    });
+    }));
     assert.deepEqual((sent[0] as Record<string, unknown>).FromAccountRef, { value: "10", name: "1010 Checking" });
   });
 
   it("refuses an id that belongs to an account it may not touch", async () => {
     const { client } = fakeClient();
     const message = await reject(() =>
-      handleCreateTransfer(client, { ...base, from_account: "60", to_account: "1010" })
+      handleCreateTransfer(client, oneRecord({ ...base, from_account: "60", to_account: "1010" }))
     );
     assert.match(message, /must name a Bank or Credit Card account/);
   });
@@ -166,9 +171,9 @@ describe("create_transfer — what it refuses", () => {
     // The type restriction tries Bank before Credit Card, so a bank account
     // named like a card must still resolve to itself.
     const { client, sent } = fakeClient();
-    await handleCreateTransfer(client, {
+    await handleCreateTransfer(client, oneRecord({
       ...base, from_account: "Operating Credit", to_account: "1010", draft: false,
-    });
+    }));
     assert.deepEqual((sent[0] as Record<string, unknown>).FromAccountRef, { value: "12", name: "1030 Operating Credit" });
   });
 });

@@ -13,7 +13,7 @@ Intuit provides an [official MCP server](https://github.com/intuit/quickbooks-on
 Intuit's server requires QuickBooks internal IDs for every reference — you need to look up a vendor's ID before creating a bill. This server resolves names automatically:
 
 ```
-"Create a bill for PG&E, $450 to Utilities, dated 2025-01-15"
+"Create a bill for Acme Supply Co, $100.00 to 6000 Supplies, dated 2025-01-15"
 → Vendor, account, and department names are resolved automatically
 ```
 
@@ -340,41 +340,41 @@ The read-only set follows each tool's `readOnlyHint` annotation, so new tools ar
 | `query_account_transactions` | All transactions affecting a specific account (13 posting entity types, paginated, optional sub-account rollup; see `docs/entity-coverage.md` for limits) |
 | `account_period_summary` | Period summary for an account (opening/closing balance, debits, credits, count) |
 | **Journal Entries** | |
-| `create_journal_entry` | Create a journal entry (validates debits = credits; lines take `entity_name`/`entity_type` and `class_name`) |
+| `create_journal_entry` | Create one or more journal entries (validates debits = credits; lines take `entity_name`/`entity_type` and `class_name`) |
 | `get_journal_entry` | Fetch a journal entry by ID |
-| `edit_journal_entry` | Modify an existing journal entry (an edited line keeps its entity, class and department unless given; `""` clears `entity_name`, `class_name` or `department_name`) |
+| `edit_journal_entry` | Modify one or more existing journal entries (an edited line keeps its entity, class and department unless given; `""` clears `entity_name`, `class_name` or `department_name`) |
 | **Bills** | |
-| `create_bill` | Create a vendor bill (lines take an account or an item, plus `class_name` and `customer_name`; `sales_term_ref` sets payment terms and computes the due date when `due_date` is omitted) |
+| `create_bill` | Create one or more vendor bills (lines take an account or an item, plus `class_name` and `customer_name`; `sales_term_ref` sets payment terms and computes the due date when `due_date` is omitted) |
 | `get_bill` | Fetch a bill by ID, including its payment terms |
-| `edit_bill` | Modify an existing bill (`sales_term_ref` changes its payment terms and recomputes the due date unless `due_date` is given) |
-| `create_purchase_order` | Create a purchase order, draft-first. Vendor and item names must match exactly (or pass `vendor_id` / `item_id`). `ship_to` is a string or array of any number of rows, within 2000 characters. A `doc_number` another PO already uses is refused. A PO has no due date, so `due_date` and `sales_term_ref` are not offered; put a delivery date in the memo or a line description. A commit QuickBooks books differently from the preview is reported as an error |
+| `edit_bill` | Modify one or more existing bills (`sales_term_ref` changes its payment terms and recomputes the due date unless `due_date` is given) |
+| `create_purchase_order` | Create one or more purchase orders, draft-first. Vendor and item names must match exactly (or pass `vendor_id` / `item_id`). `ship_to` is a string or array of any number of rows, within 2000 characters. A `doc_number` another PO already uses is refused. A PO has no due date, so `due_date` and `sales_term_ref` are not offered; put a delivery date in the memo or a line description. A commit QuickBooks books differently from the preview is reported as an error |
 | `get_purchase_order` | Fetch a purchase order by ID, with line IDs, ship-to, linked transactions and attachments |
-| `edit_purchase_order` | Sparse-update a purchase order: header fields, `status` (`Open` / `Closed`) and lines. `ship_to` replaces the whole address (`""` clears it). An edit that would delete every line is refused |
+| `edit_purchase_order` | Sparse-update one or more purchase orders: header fields, `status` (`Open` / `Closed`) and lines. `ship_to` replaces the whole address (`""` clears it). An edit that would delete every line is refused |
 | **Expenses** | |
-| `create_expense` | Create an expense (Cash, Check, or Credit Card; payee may be a vendor, customer, or employee; lines take an account or an item, plus `class_name`) |
+| `create_expense` | Create one or more expenses (Cash, Check, or Credit Card; payee may be a vendor, customer, or employee; lines take an account or an item, plus `class_name`) |
 | `get_expense` | Fetch an expense by ID |
-| `edit_expense` | Modify an existing expense |
+| `edit_expense` | Modify one or more existing expenses |
 | **Sales Receipts** | |
-| `create_sales_receipt` | Create a sales receipt with item lines |
+| `create_sales_receipt` | Create one or more sales receipts with item lines |
 | `get_sales_receipt` | Fetch a sales receipt by ID |
-| `edit_sales_receipt` | Modify an existing sales receipt |
+| `edit_sales_receipt` | Modify one or more existing sales receipts |
 | **Invoices** | |
-| `create_invoice` | Create an invoice with item lines (customer required) |
+| `create_invoice` | Create one or more invoices with item lines (customer required) |
 | `get_invoice` | Fetch an invoice by ID |
-| `edit_invoice` | Modify an existing invoice |
+| `edit_invoice` | Modify one or more existing invoices |
 | **Deposits** | |
-| `create_deposit` | Create a bank deposit (lines take `entity_name`/`entity_type`) |
+| `create_deposit` | Create one or more bank deposits (lines take `entity_name`/`entity_type`) |
 | `get_deposit` | Fetch a deposit by ID |
-| `edit_deposit` | Modify an existing deposit (lines take `entity_name`/`entity_type`) |
+| `edit_deposit` | Modify one or more existing deposits (lines take `entity_name`/`entity_type`) |
 | **Vendor Credits** | |
-| `create_vendor_credit` | Create a vendor credit (lines take `customer_name`) |
+| `create_vendor_credit` | Create one or more vendor credits (lines take `customer_name`) |
 | `get_vendor_credit` | Fetch a vendor credit by ID |
-| `edit_vendor_credit` | Modify an existing vendor credit |
+| `edit_vendor_credit` | Modify one or more existing vendor credits |
 | **Bill Payments** | |
-| `create_bill_payment` | Pay bills and apply vendor credits, journal entries or deposits via `linked_txns` (the QBO "check" / pay-bills flow); each side is derived from the transaction, amounts default to the open amount and may be partial, and a $0 application needs no `payment_account`. Purchase links are refused (QuickBooks drops them), and a payment QuickBooks books differently from the preview is reported as an error |
+| `create_bill_payment` | Record one or more bill payments: pay bills and apply vendor credits, journal entries or deposits via `linked_txns` (the QBO "check" / pay-bills flow); each side is derived from the transaction, amounts default to the open amount and may be partial, and a $0 application needs no `payment_account`. Purchase links are refused (QuickBooks drops them), and a payment QuickBooks books differently from the preview is reported as an error |
 | `convert_expense_to_bill_payment` | Replace a single-line A/P expense with an equivalent bill payment (check or credit card), on explicit request only. The expense is deleted and recreated as a bill payment applied to the listed bills, whose amounts must equal the expense total; draft-first, and a failed step is reported, not undone |
-| `receive_payment` | Record a customer payment against open invoices (A/R counterpart to `create_bill_payment`); each line defaults to the invoice's open balance |
-| `create_transfer` | Move money between two of the company's own accounts (bank↔bank, credit-card paydown) |
+| `receive_payment` | Record one or more customer payments against open invoices (A/R counterpart to `create_bill_payment`); each line defaults to the invoice's open balance |
+| `create_transfer` | Record one or more transfers between the company's own accounts (bank↔bank, credit-card paydown) |
 | `get_bill_payment` | Fetch a bill payment by ID; signs each linked transaction by side (credit/charge) and flags unapplied amounts |
 | **Accounts** | |
 | `create_account` | Create an account or sub-account (`account_type` and/or `account_subtype`, `acct_num`, `description`, `parent`); draft-first. A sub-account takes its parent's type, and another type is refused. Names are unique among siblings (an inactive sibling still reserves its name), and a number an active account holds is refused, before any write |
@@ -386,7 +386,7 @@ The read-only set follows each tool's `readOnlyHint` annotation, so new tools ar
 | `create_vendor` | Create a vendor (name parts, title, company, contact info, `bill_address`, `sales_term_ref`, `vendor_1099`); draft-first. A display name already used by a customer, vendor or employee is refused before any write, naming each holder's list, id and stored name; the tool applies no naming convention and never renames or suffixes the name |
 | `edit_vendor` | Sparse-update a vendor: name parts, contact info, `bill_address` (merged over the stored address), payment terms, 1099 flag; `active: false` deactivates it. A rename to a name another customer, vendor or employee uses is refused, naming each holder; the tool applies no naming convention. Read vendors with `query` |
 | **Delete** | |
-| `delete_entity` | Delete any transaction (journal entry, bill, invoice, deposit, sales receipt, expense, vendor credit, bill payment, purchase order) or an attachment (`entity_type: attachable`) |
+| `delete_entity` | Delete one or more transactions (journal entry, bill, invoice, deposit, sales receipt, expense, vendor credit, bill payment, purchase order) or attachments (`entity_type: attachable`) |
 | **Attachments** | |
 | `upload_attachment` | Upload a file (PDF, image, spreadsheet, etc.) and attach it to one or more transactions or entities; warns when a same-named file is already attached |
 | `create_attachment_note` | Attach a text note (no file) to one or more transactions or entities |
@@ -395,6 +395,42 @@ The read-only set follows each tool's `readOnlyHint` annotation, so new tools ar
 | `edit_attachment` | Edit an attachment's note, category or file name, and add, remove or re-flag its links |
 | **Documents** | |
 | `get_transaction_pdf` | Get QuickBooks' own PDF of a purchase order, invoice, estimate, sales receipt, credit memo or refund receipt. stdio saves it under `folder` (created if needed; default a new temp directory) and returns the path; HTTP returns it inline as a PDF resource (up to about 4.4 MB). File name from `QBO_PDF_FILE_NAME`. Read-only |
+
+### Batching
+
+The 11 transaction create tools (`create_journal_entry`, `create_bill`, `create_purchase_order`, `create_expense`, `create_sales_receipt`, `create_invoice`, `create_deposit`, `create_vendor_credit`, `create_bill_payment`, `create_transfer`, `receive_payment`), the 8 transaction edit tools (the `edit_*` counterparts of the first eight) and `delete_entity` take a list of records. A record holds that tool's fields, and `draft` (`confirm` for `delete_entity`) sits beside the list and applies to all of it. Parameter names elsewhere in this README are fields of a record.
+
+`create_bill` with two records:
+
+```json
+{
+  "records": [
+    {
+      "vendor_name": "Acme Supply Co",
+      "txn_date": "2026-01-15",
+      "department_name": "North",
+      "lines": [{ "account_name": "6000 Supplies", "amount": 100.00 }]
+    },
+    {
+      "vendor_name": "Acme Supply Co",
+      "txn_date": "2026-01-15",
+      "department_name": "South",
+      "lines": [{ "account_name": "6000 Supplies", "amount": 200.00 }]
+    }
+  ],
+  "draft": false
+}
+```
+
+`delete_entity` records are `{ "entity_type": "bill", "id": "123" }` and may mix entity types.
+
+- **1 to 30 records per call.** 30 is QuickBooks' batch limit. One record goes to the entity's own endpoint; two or more go as a single QuickBooks batch request.
+- **All-or-nothing preflight.** Every record is resolved and validated before anything is sent. If any record fails, names an `id` another record already names (edits and deletes), or shares a purchase order `doc_number` with another, nothing is sent and the error names the records by position (`records[0]` is the first). A draft previews every record.
+- **Per-record results.** The preflight is all-or-nothing, the write is not: QuickBooks accepts or refuses each record of a batch separately. The result opens with a tally and then has one block per record, each saved, failed (nothing written for it) or unknown (the response does not say; check QuickBooks before resending it). Resend only the failed records. The call is reported as an error only when no record was saved cleanly.
+
+**Breaking change:** these tools no longer accept their fields at the top level. A call in the old flat shape is refused with one error saying to wrap the payload in `records`; to write one transaction, send a list of one.
+
+The other write tools (accounts, customers, vendors, attachments, `convert_expense_to_bill_payment`) still take their fields at the top level.
 
 ### Attachments
 

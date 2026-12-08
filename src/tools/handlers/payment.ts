@@ -28,6 +28,8 @@ import {
   formatDollars,
   sumCents,
 } from "../../utils/index.js";
+import { runRecords } from "../records.js";
+import type { RecordPlan, RecordsArgs, RecordSpec, ToolResult } from "../records.js";
 
 interface PaymentInvoiceInput {
   invoice_id: string;
@@ -100,25 +102,23 @@ async function resolvePaymentMethod(
   );
 }
 
-export async function handleReceivePayment(
-  client: QuickBooks,
-  args: {
-    customer_name?: string;
-    customer_id?: string;
-    invoices: PaymentInvoiceInput[];
-    txn_date: string;
-    deposit_to_account?: string;
-    amount?: number;
-    payment_method?: string;
-    reference_no?: string;
-    memo?: string;
-    draft?: boolean;
-  }
-): Promise<{ content: Array<{ type: string; text: string }> }> {
+type ReceivePaymentRecord = {
+  customer_name?: string;
+  customer_id?: string;
+  invoices: PaymentInvoiceInput[];
+  txn_date: string;
+  deposit_to_account?: string;
+  amount?: number;
+  payment_method?: string;
+  reference_no?: string;
+  memo?: string;
+};
+
+async function planReceivePayment(client: QuickBooks, record: ReceivePaymentRecord): Promise<RecordPlan> {
   const {
     customer_name, customer_id, invoices, txn_date, deposit_to_account,
-    amount, payment_method, reference_no, memo, draft = true,
-  } = args;
+    amount, payment_method, reference_no, memo,
+  } = record;
 
   if (!invoices || invoices.length === 0) {
     throw new Error("At least one invoice is required");
@@ -223,8 +223,8 @@ export async function handleReceivePayment(
     ? depositRef.name
     : "(QuickBooks default — normally Undeposited Funds)";
 
-  if (draft) {
-    const preview = [
+  const preview = (): string => {
+    return [
       "DRAFT - Receive Payment Preview",
       "",
       `Customer: ${customer.name}`,
@@ -252,29 +252,48 @@ export async function handleReceivePayment(
       "",
       "Set draft=false to record this payment.",
     ].join("\n");
+  };
 
-    return { content: [{ type: "text", text: preview }] };
-  }
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.createPayment(paymentObject, cb)
+    ) as Promise<Record<string, unknown>>;
 
-  const result = (await promisifyWrite<unknown>((cb) =>
-    client.createPayment(paymentObject, cb)
-  )) as { Id: string; UnappliedAmt?: number };
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as { Id: string; UnappliedAmt?: number };
 
-  const response = [
-    "Payment Received!",
-    "",
-    `Customer: ${customer.name}`,
-    `Deposit to: ${depositLabel}`,
-    `Date: ${txn_date}`,
-    `Invoices settled: ${fetched.map(f => `#${f.doc || f.id}`).join(", ")}`,
-    `Payment total: $${formatDollars(totalCents)}`,
-    ...(result.UnappliedAmt
-      ? [`Unapplied credit: $${formatDollars(toCents(result.UnappliedAmt))}`]
-      : []),
-    "",
-    `Payment ID: ${result.Id}`,
-    `View in QuickBooks: ${buildQboUrl("payment", "txnId", result.Id)}`,
-  ].join("\n");
+    const response = [
+      "Payment Received!",
+      "",
+      `Customer: ${customer.name}`,
+      `Deposit to: ${depositLabel}`,
+      `Date: ${txn_date}`,
+      `Invoices settled: ${fetched.map(f => `#${f.doc || f.id}`).join(", ")}`,
+      `Payment total: $${formatDollars(totalCents)}`,
+      ...(result.UnappliedAmt
+        ? [`Unapplied credit: $${formatDollars(toCents(result.UnappliedAmt))}`]
+        : []),
+      "",
+      `Payment ID: ${result.Id}`,
+      `View in QuickBooks: ${buildQboUrl("payment", "txnId", result.Id)}`,
+    ].join("\n");
 
-  return { content: [{ type: "text", text: response }] };
+    return { text: response };
+  };
+
+  const identify = () =>
+    `Payment of $${formatDollars(totalCents)} from ${customer.name} on ${txn_date}`;
+
+  return { body: paymentObject, preview, send, report, identify };
+}
+
+const receivePaymentSpec: RecordSpec<ReceivePaymentRecord> = {
+  entity: "Payment",
+  operation: "create",
+  gate: "draft",
+  plan: planReceivePayment,
+};
+
+export function handleReceivePayment(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, receivePaymentSpec);
 }

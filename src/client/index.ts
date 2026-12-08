@@ -7,7 +7,10 @@ export {
   isAuthError,
   getCompanyIdValue,
 } from './auth.js';
-export { qboRequest, qboQuery } from './rest.js';
+export { qboRequest, qboQuery, qboSend } from './rest.js';
+export type { QboResponse } from './rest.js';
+export { postBatch, formatBatchFault } from './batch.js';
+export type { BatchItem, BatchOutcome, PostBatchOptions } from './batch.js';
 export { newAttemptRecord, withWriteTracking, markWriteIssued } from './write-barrier.js';
 export type { AttemptRecord } from './write-barrier.js';
 export { withRetry, isRetryableError } from './throttle.js';
