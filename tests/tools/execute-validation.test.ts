@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import { executeTool } from "../../src/tools/index.js";
+import { oneRecord } from "./records-helpers.js";
 
 // These calls carry no credentials and never should need any: validation runs
 // before the dispatcher asks for a QuickBooks client, so a misspelled argument
@@ -10,14 +11,14 @@ import { executeTool } from "../../src/tools/index.js";
 // which is the signal we want.
 describe("executeTool argument validation", () => {
   it("refuses an unknown parameter before reaching QuickBooks", async () => {
-    const result = await executeTool("create_journal_entry", {
+    const result = await executeTool("create_journal_entry", oneRecord({
       date: "2025-12-31",
       lines: [
         { account_name: "4000 Sales", amount: 100.0, posting_type: "Credit" },
         { account_name: "1000 Cash", amount: 100.0, posting_type: "Debit" },
       ],
       draft: false,
-    });
+    }));
 
     assert.equal(result.isError, true);
     assert.match(result.content[0].text, /Invalid arguments/);
@@ -33,7 +34,7 @@ describe("executeTool argument validation", () => {
   });
 
   it("refuses an edit that would change nothing", async () => {
-    const result = await executeTool("edit_journal_entry", { id: "1", draft: false });
+    const result = await executeTool("edit_journal_entry", oneRecord({ id: "1", draft: false }));
 
     assert.equal(result.isError, true);
     assert.match(result.content[0].text, /no fields to change/);

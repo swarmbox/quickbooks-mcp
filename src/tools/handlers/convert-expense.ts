@@ -38,7 +38,7 @@ import {
   formatLinkLines,
   type CreatedBillPayment,
 } from "./bill-payment.js";
-import { buildDeleteBody } from "./delete.js";
+import { buildDeleteBody, deleteEntityCall } from "./delete.js";
 import type { Preferences } from "./preferences.js";
 import { getAccountCache, promisify, promisifyWrite } from "../../client/index.js";
 import {
@@ -516,7 +516,6 @@ interface CommitState {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const indented = (text: string): string[] => text.split("\n").map((l) => `  ${l}`);
-const deleteCall = (entityType: string, id: string) => `delete_entity (entity_type "${entityType}", id "${id}", confirm true)`;
 const setRefNo = (docNumber: string, billPaymentId: string) =>
   `set ref no. ${docNumber} on bill payment ${billPaymentId} in QuickBooks`;
 
@@ -539,10 +538,10 @@ function countedTwice(state: CommitState, steps: { finishFirst?: string; undoFir
   const { plan, billPaymentId } = state;
   const finish = [
     ...(steps.finishFirst ? [steps.finishFirst] : []),
-    deleteCall("expense", plan.expenseId),
+    deleteEntityCall("expense", plan.expenseId),
     ...(plan.docNumber ? [setRefNo(plan.docNumber, billPaymentId)] : []),
   ];
-  const undo = [...(steps.undoFirst ? [steps.undoFirst] : []), deleteCall("bill_payment", billPaymentId)];
+  const undo = [...(steps.undoFirst ? [steps.undoFirst] : []), deleteEntityCall("bill_payment", billPaymentId)];
   return [
     `Bill payment ${billPaymentId} and expense ${plan.expenseId} both exist, so the payment is counted twice ` +
       "in Accounts Payable and the payment account until one of them is deleted.",

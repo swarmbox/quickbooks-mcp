@@ -16,9 +16,12 @@ import assert from "node:assert/strict";
 import type QuickBooks from "node-quickbooks";
 
 import { clearLookupCache } from "../../src/client/index.js";
-import { handleCreateBill, handleEditBill, handleGetBill } from "../../src/tools/handlers/bill.js";
+import * as billHandlers from "../../src/tools/handlers/bill.js";
+import { handleGetBill } from "../../src/tools/handlers/bill.js";
+import type { RecordsArgs, ToolResult } from "../../src/tools/records.js";
 import { toolDefinitions } from "../../src/tools/definitions.js";
 import { validateToolArguments, ToolArgumentError, type ToolSchema } from "../../src/tools/validate.js";
+import { oneRecord } from "./records-helpers.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
 type Result = { content: Array<{ type: string; text: string }> };
@@ -98,10 +101,12 @@ function fakeClient(entity?: Record<string, unknown>, extraTerms: object[] = [])
   return { client, sent };
 }
 
-const create = (client: QuickBooks, args: Record<string, unknown>) =>
-  handleCreateBill(client, args as unknown as Parameters<typeof handleCreateBill>[1]);
-const edit = (client: QuickBooks, args: Record<string, unknown>) =>
-  handleEditBill(client, args as unknown as Parameters<typeof handleEditBill>[1]);
+type RecordsHandler = (client: QuickBooks, args: RecordsArgs) => Promise<ToolResult>;
+const handleCreateBill = billHandlers.handleCreateBill as unknown as RecordsHandler;
+const handleEditBill = billHandlers.handleEditBill as unknown as RecordsHandler;
+
+const create = (client: QuickBooks, args: Record<string, unknown>) => handleCreateBill(client, oneRecord(args));
+const edit = (client: QuickBooks, args: Record<string, unknown>) => handleEditBill(client, oneRecord(args));
 
 const textOf = (result: Result): string => result.content.map(c => c.text).join("\n");
 const linesOfText = (result: Result): string[] => textOf(result).split("\n").map(l => l.trim());
@@ -370,7 +375,7 @@ describe("bill tool schemas", () => {
     return definition.inputSchema as unknown as ToolSchema;
   }
   const check = (toolName: string, args: Record<string, unknown>) =>
-    validateToolArguments(toolName, schemaFor(toolName), args);
+    validateToolArguments(toolName, schemaFor(toolName), oneRecord(args));
 
   it("bill-schema-declares-terms — accepts sales_term_ref on both bill tools and still rejects undeclared keys", () => {
     assert.doesNotThrow(() => check("create_bill", { ...CREATE_BASE, sales_term_ref: "Net 30" }));

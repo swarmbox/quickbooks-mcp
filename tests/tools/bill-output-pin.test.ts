@@ -14,11 +14,17 @@ import assert from "node:assert/strict";
 import type QuickBooks from "node-quickbooks";
 
 import { clearLookupCache } from "../../src/client/index.js";
-import { handleCreateBill, handleEditBill, handleGetBill } from "../../src/tools/handlers/bill.js";
+import * as billHandlers from "../../src/tools/handlers/bill.js";
+import { handleGetBill } from "../../src/tools/handlers/bill.js";
+import type { RecordsArgs, ToolResult } from "../../src/tools/records.js";
+import { oneRecord } from "./records-helpers.js";
 import { setOutputMode } from "../../src/utils/output.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
 type Result = { content: Array<{ type: string; text: string }> };
+type RecordsHandler = (client: QuickBooks, args: RecordsArgs) => Promise<ToolResult>;
+const handleCreateBill = billHandlers.handleCreateBill as unknown as RecordsHandler;
+const handleEditBill = billHandlers.handleEditBill as unknown as RecordsHandler;
 interface Criterion {
   field: string;
   value: string | boolean;
@@ -179,7 +185,7 @@ const supplies = { value: "12", name: "Supplies" };
 describe("bill output pins", () => {
   it("bill-create-draft-pinned — the create preview is byte-identical", async () => {
     const { client, sent } = fakeClient();
-    const text = summaryOf(await handleCreateBill(client, CREATE_ARGS));
+    const text = summaryOf(await handleCreateBill(client, oneRecord(CREATE_ARGS)));
 
     assert.equal(
       text,
@@ -208,7 +214,7 @@ describe("bill output pins", () => {
 
   it("bill-create-commit-pinned — the create payload and result are identical", async () => {
     const { client, sent } = fakeClient();
-    const text = summaryOf(await handleCreateBill(client, { ...CREATE_ARGS, draft: false }));
+    const text = summaryOf(await handleCreateBill(client, oneRecord({ ...CREATE_ARGS, draft: false })));
 
     assert.deepEqual(sent.created, [{
       VendorRef: { value: "20", name: "North Freight" },
@@ -292,7 +298,7 @@ describe("bill output pins", () => {
 
   it("bill-edit-pinned — the edit preview and update payload are identical", async () => {
     const draft = fakeClient(STORED_BILL);
-    const text = summaryOf(await handleEditBill(draft.client, EDIT_ARGS));
+    const text = summaryOf(await handleEditBill(draft.client, oneRecord(EDIT_ARGS)));
 
     assert.equal(
       text,
@@ -316,7 +322,7 @@ describe("bill output pins", () => {
 
     clearLookupCache();
     const commit = fakeClient(STORED_BILL);
-    const committed = summaryOf(await handleEditBill(commit.client, { ...EDIT_ARGS, draft: false }));
+    const committed = summaryOf(await handleEditBill(commit.client, oneRecord({ ...EDIT_ARGS, draft: false })));
 
     assert.deepEqual(commit.sent.updated, [{
       Id: "800",

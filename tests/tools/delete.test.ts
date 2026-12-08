@@ -4,8 +4,12 @@ import type QuickBooks from "node-quickbooks";
 
 import { handleDeleteEntity } from "../../src/tools/handlers/delete.js";
 import { toolDefinitions } from "../../src/tools/definitions.js";
+import type { RecordsArgs, ToolResult } from "../../src/tools/records.js";
+import { oneRecord } from "./records-helpers.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
+
+const deleteEntity = handleDeleteEntity as unknown as (client: QuickBooks, args: RecordsArgs) => Promise<ToolResult>;
 
 // A read of an expense comes back with read-only extension blocks QBO will not
 // accept as input. Echoing this body back at the delete endpoint is what used to
@@ -53,7 +57,7 @@ function fakeClient(entity: Record<string, unknown> | null) {
 describe("handleDeleteEntity", () => {
   it("previews without deleting when confirm is not set", async () => {
     const { client, calls } = fakeClient(EXPENSE);
-    const result = await handleDeleteEntity(client, { entity_type: "expense", id: "42" });
+    const result = await deleteEntity(client, oneRecord({ entity_type: "expense", id: "42" }));
 
     assert.equal(calls.deleted.length, 0);
     assert.match(result.content[0].text, /Expense #42 — Acme Supply/);
@@ -62,7 +66,7 @@ describe("handleDeleteEntity", () => {
 
   it("deletes with a minimal Id + SyncToken body, never the read entity", async () => {
     const { client, calls } = fakeClient(EXPENSE);
-    await handleDeleteEntity(client, { entity_type: "expense", id: "42", confirm: true });
+    await deleteEntity(client, oneRecord({ entity_type: "expense", id: "42", confirm: true }));
 
     assert.equal(calls.deleted.length, 1);
     const body = calls.deleted[0];
@@ -76,26 +80,26 @@ describe("handleDeleteEntity", () => {
 
   it("reads the entity once, not once per path", async () => {
     const { client, calls } = fakeClient(EXPENSE);
-    await handleDeleteEntity(client, { entity_type: "expense", id: "42", confirm: true });
+    await deleteEntity(client, oneRecord({ entity_type: "expense", id: "42", confirm: true }));
     assert.deepEqual(calls.reads, ["42"]);
   });
 
   it("coerces a numeric SyncToken to a string", async () => {
     const { client, calls } = fakeClient({ ...EXPENSE, Id: 42, SyncToken: 0 });
-    await handleDeleteEntity(client, { entity_type: "expense", id: "42", confirm: true });
+    await deleteEntity(client, oneRecord({ entity_type: "expense", id: "42", confirm: true }));
     assert.deepEqual(calls.deleted[0], { Id: "42", SyncToken: "0" });
   });
 
   it("falls back to SyncToken 0 when the read carries none", async () => {
     const { client, calls } = fakeClient({ Id: "42", SyncToken: "  ", TxnDate: "2026-06-15" });
-    await handleDeleteEntity(client, { entity_type: "expense", id: "42", confirm: true });
+    await deleteEntity(client, oneRecord({ entity_type: "expense", id: "42", confirm: true }));
     assert.deepEqual(calls.deleted[0], { Id: "42", SyncToken: "0" });
   });
 
   it("refuses to delete when the read returns no Id", async () => {
     const { client, calls } = fakeClient({ SyncToken: "3" });
     await assert.rejects(
-      () => handleDeleteEntity(client, { entity_type: "expense", id: "42", confirm: true }),
+      () => deleteEntity(client, oneRecord({ entity_type: "expense", id: "42", confirm: true })),
       /no Id/
     );
     assert.equal(calls.deleted.length, 0);
@@ -104,7 +108,7 @@ describe("handleDeleteEntity", () => {
   it("rejects an unknown entity_type before touching the API", async () => {
     const { client, calls } = fakeClient(EXPENSE);
     await assert.rejects(
-      () => handleDeleteEntity(client, { entity_type: "widget", id: "42", confirm: true }),
+      () => deleteEntity(client, oneRecord({ entity_type: "widget", id: "42", confirm: true })),
       /Invalid entity_type/
     );
     assert.equal(calls.reads.length, 0);
@@ -137,7 +141,7 @@ function poClient() {
 describe("handleDeleteEntity purchase orders", () => {
   it("delete-po-preview — describes the purchase order and writes nothing", async () => {
     const { client, calls } = poClient();
-    const result = await handleDeleteEntity(client, { entity_type: "purchase_order", id: "600" });
+    const result = await deleteEntity(client, oneRecord({ entity_type: "purchase_order", id: "600" }));
     const text = result.content[0].text;
     assert.ok(text.includes("Purchase Order #600 — North Freight"), text);
     assert.ok(text.includes("PO1001"), text);
@@ -148,14 +152,14 @@ describe("handleDeleteEntity purchase orders", () => {
 
   it("delete-po-confirm — deletes with exactly Id and SyncToken", async () => {
     const { client, calls } = poClient();
-    const result = await handleDeleteEntity(client, { entity_type: "purchase_order", id: "600", confirm: true });
+    const result = await deleteEntity(client, oneRecord({ entity_type: "purchase_order", id: "600", confirm: true }));
     assert.deepEqual(calls.deleted, [{ Id: "600", SyncToken: "2" }]);
     assert.equal(result.content[0].text, "Deleted Purchase Order #600.");
   });
 
   it("delete-po-enum — the schema names purchase orders and get_purchase_order is a read tool", () => {
     const del = toolDefinitions.find(t => t.name === "delete_entity")!;
-    const enumValues = (del.inputSchema as any).properties.entity_type.enum as string[];
+    const enumValues = (del.inputSchema as any).properties.records.items.properties.entity_type.enum as string[];
     assert.ok(enumValues.includes("purchase_order"));
     const get = toolDefinitions.find(t => t.name === "get_purchase_order");
     assert.ok(get, "get_purchase_order is defined");

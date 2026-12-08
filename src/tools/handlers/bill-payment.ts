@@ -27,7 +27,10 @@ import {
   resolveVendorRef,
   toQboRef,
 } from "../../client/index.js";
+import { deleteEntityCall } from "./delete.js";
 import { buildQboUrl, toCents, toDollars, formatDollars, sumCents, outputReport } from "../../utils/index.js";
+import { runRecords } from "../records.js";
+import type { RecordPlan, RecordsArgs, RecordSpec, ToolResult } from "../records.js";
 
 /** Error messages name a link by its label, e.g. `Journal entry 300 (#JE-1)`. */
 function linkLabel(link: ResolvedLink): string {
@@ -184,26 +187,24 @@ export function formatBookedLines(links: ResolvedLink[], result: CreatedBillPaym
   return [...entries, `  Total: $${formatDollars(toCents(result.TotalAmt ?? 0))}`];
 }
 
-export async function handleCreateBillPayment(
-  client: QuickBooks,
-  args: {
-    vendor_name?: string;
-    vendor_id?: string;
-    payment_account?: string;
-    txn_date: string;
-    memo?: string;
-    doc_number?: string;
-    bills?: Array<{ bill_id: string; amount?: number }>;
-    credits?: Array<{ vendor_credit_id: string; amount?: number }>;
-    linked_txns?: Array<{ txn_type: string; txn_id: string; amount?: number }>;
-    draft?: boolean;
-  }
-): Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }> {
-  const { vendor_name, vendor_id, payment_account, txn_date, memo, doc_number, draft = true } = args;
+type CreateBillPaymentRecord = {
+  vendor_name?: string;
+  vendor_id?: string;
+  payment_account?: string;
+  txn_date: string;
+  memo?: string;
+  doc_number?: string;
+  bills?: Array<{ bill_id: string; amount?: number }>;
+  credits?: Array<{ vendor_credit_id: string; amount?: number }>;
+  linked_txns?: Array<{ txn_type: string; txn_id: string; amount?: number }>;
+};
+
+async function planCreateBillPayment(client: QuickBooks, record: CreateBillPaymentRecord): Promise<RecordPlan> {
+  const { vendor_name, vendor_id, payment_account, txn_date, memo, doc_number } = record;
 
   // Merge bills, credits and linked_txns in that order: the payload keeps
   // today's line order for bills/credits callers.
-  const requests = collectLinkRequests(args);
+  const requests = collectLinkRequests(record);
 
   const vendorKey = vendor_id || vendor_name;
   if (!vendorKey) {
@@ -272,8 +273,8 @@ export async function handleCreateBillPayment(
     `Payment total: $${formatDollars(totalCents)}`,
   ];
 
-  if (draft) {
-    const preview = [
+  const preview = (): string => {
+    return [
       "DRAFT - Bill Payment (Check) Preview",
       "",
       `Vendor: ${vendorRef.name}`,
@@ -286,66 +287,76 @@ export async function handleCreateBillPayment(
       "",
       "Set draft=false to create this bill payment.",
     ].join("\n");
+  };
 
-    return {
-      content: [{ type: "text", text: preview }],
-    };
-  }
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.createBillPayment(bpObject, cb)
+    ) as Promise<Record<string, unknown>>;
 
-  // Create the bill payment
-  const result = await promisifyWrite<unknown>((cb) =>
-    client.createBillPayment(bpObject, cb)
-  ) as CreatedBillPayment;
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as unknown as CreatedBillPayment;
 
-  const qboUrl = buildQboUrl("billpayment", "txnId", result.Id);
+    const qboUrl = buildQboUrl("billpayment", "txnId", result.Id);
 
-  const paymentLines = [
-    `Vendor: ${vendorRef.name}`,
-    bankAccountLine,
-    `Ref no.: ${result.DocNumber || "(auto-assigned)"}`,
-    `Date: ${txn_date}`,
-  ];
+    const paymentLines = [
+      `Vendor: ${vendorRef.name}`,
+      bankAccountLine,
+      `Ref no.: ${result.DocNumber || "(auto-assigned)"}`,
+      `Date: ${txn_date}`,
+    ];
 
-  // Returned, not thrown: the payment exists, so the caller must be told what was
-  // booked rather than see a failure and retry. Nothing is undone here.
-  const differences = bookedDifferences(links, totalCents, result);
-  if (differences.length > 0) {
-    const mismatch = [
-      "Bill Payment Created — NOT AS PREVIEWED",
-      "",
-      `QuickBooks created bill payment ${result.Id} but booked it differently from what was sent:`,
-      ...differences.map((d) => `  ${d}`),
-      "",
-      "Booked by QuickBooks:",
-      ...formatBookedLines(links, result),
+    // Returned, not thrown: the payment exists, so the caller must be told what was
+    // booked rather than see a failure and retry. Nothing is undone here.
+    const differences = bookedDifferences(links, totalCents, result);
+    if (differences.length > 0) {
+      const mismatch = [
+        "Bill Payment Created — NOT AS PREVIEWED",
+        "",
+        `QuickBooks created bill payment ${result.Id} but booked it differently from what was sent:`,
+        ...differences.map((d) => `  ${d}`),
+        "",
+        "Booked by QuickBooks:",
+        ...formatBookedLines(links, result),
+        "",
+        ...paymentLines,
+        "",
+        "Nothing was undone. Review this payment in QuickBooks; if it is not wanted, delete it with " +
+          `${deleteEntityCall("bill_payment", result.Id)}.`,
+        "Do not re-run create_bill_payment for this payment: a repeat would book a second one.",
+        `View in QuickBooks: ${qboUrl}`,
+      ].join("\n");
+
+      return { text: mismatch, isError: true };
+    }
+
+    const response = [
+      "Bill Payment Created!",
       "",
       ...paymentLines,
       "",
-      "Nothing was undone. Review this payment in QuickBooks; if it is not wanted, delete it with " +
-        `delete_entity (entity_type "bill_payment", id "${result.Id}").`,
-      "Do not re-run create_bill_payment for this payment: a repeat would book a second one.",
+      ...appliedSection,
+      "",
       `View in QuickBooks: ${qboUrl}`,
     ].join("\n");
 
-    return {
-      content: [{ type: "text", text: mismatch }],
-      isError: true,
-    };
-  }
-
-  const response = [
-    "Bill Payment Created!",
-    "",
-    ...paymentLines,
-    "",
-    ...appliedSection,
-    "",
-    `View in QuickBooks: ${qboUrl}`,
-  ].join("\n");
-
-  return {
-    content: [{ type: "text", text: response }],
+    return { text: response };
   };
+
+  const identify = () => `Bill payment of $${formatDollars(totalCents)} to ${vendorRef.name} on ${txn_date}`;
+
+  return { body: bpObject, preview, send, report, identify };
+}
+
+const createBillPaymentSpec: RecordSpec<CreateBillPaymentRecord> = {
+  entity: "BillPayment",
+  operation: "create",
+  gate: "draft",
+  plan: planCreateBillPayment,
+};
+
+export function handleCreateBillPayment(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, createBillPaymentSpec);
 }
 
 export async function handleGetBillPayment(

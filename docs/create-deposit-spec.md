@@ -60,6 +60,8 @@ Deposits are manually created during reconciliation workflows when recording how
 
 ### Parameters
 
+**Superseded:** `create_deposit` now takes `{ records: [record, ...], draft }`, 1 to 30 records. Every parameter below except `draft` is a field of one record; `draft` sits beside `records` and applies to all of them. See [Batch Writes](quickbooks-api-limitations.md#batch-writes).
+
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `deposit_to_account` | string | **Yes** | Bank account name or number (e.g., `"PLAT BUS CHECKING"`, `"5752"`). Resolved via account cache. |

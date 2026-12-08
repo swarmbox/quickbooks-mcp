@@ -16,7 +16,9 @@ import {
   poBookedDifferences,
 } from "../../src/tools/handlers/purchase-order.js";
 import { toolDefinitions } from "../../src/tools/definitions.js";
+import { deleteEntityCall } from "../../src/tools/handlers/delete.js";
 import { validateToolArguments, ToolArgumentError, type ToolSchema } from "../../src/tools/validate.js";
+import { oneRecord } from "./records-helpers.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
 type Result = { content: Array<{ type: string; text: string }>; isError?: boolean };
@@ -139,7 +141,7 @@ function fakeClient(options: FakeOptions = {}) {
 }
 
 const create = (client: QuickBooks, args: Record<string, unknown>) =>
-  handleCreatePurchaseOrder(client, args as unknown as Parameters<typeof handleCreatePurchaseOrder>[1]) as Promise<Result>;
+  handleCreatePurchaseOrder(client, oneRecord(args) as unknown as Parameters<typeof handleCreatePurchaseOrder>[1]) as Promise<Result>;
 
 const textOf = (result: Result): string => result.content.map((c) => c.text).join("\n");
 const rowsOf = (result: Result): string[] => textOf(result).split("\n");
@@ -483,7 +485,7 @@ describe("create_purchase_order booked comparison", () => {
     assert.equal(rowsOf(result)[0], "Purchase Order Created — NOT AS PREVIEWED");
     assert.match(text, /Ship to line 1: sent Stop A, booked Stop A 100 Main St/);
     assert.match(text, /Ship to line 2: sent 100 Main St, booked \(none\)/);
-    for (const expected of ["Nothing was undone", "delete_entity", "purchase_order", "601"]) {
+    for (const expected of ["Nothing was undone", deleteEntityCall("purchase_order", "601")]) {
       assert.ok(text.includes(expected), `missing "${expected}" in:\n${text}`);
     }
     assert.match(text, /Do not re-run create_purchase_order/);
@@ -620,16 +622,17 @@ describe("create_purchase_order schema", () => {
     assert.ok(definition, "create_purchase_order is defined");
 
     const schema = definition.inputSchema as unknown as ToolSchema;
-    const properties = Object.keys(schema.properties ?? {});
+    const properties = Object.keys(schema.properties?.records?.items?.properties ?? {});
+    assert.ok(properties.includes("vendor_name"), "the record schema is declared");
     for (const absent of ["due_date", "sales_term_ref", "department_name", "ap_account"]) {
       assert.ok(!properties.includes(absent), `${absent} must not be declared`);
     }
 
     assert.throws(
-      () => validateToolArguments("create_purchase_order", schema, { ...FULL_CREATE_ARGS, due_date: "2026-11-05" }),
+      () => validateToolArguments("create_purchase_order", schema, oneRecord({ ...FULL_CREATE_ARGS, due_date: "2026-11-05" })),
       (error: unknown) => error instanceof ToolArgumentError && /due_date/.test(error.message)
     );
-    assert.doesNotThrow(() => validateToolArguments("create_purchase_order", schema, FULL_CREATE_ARGS));
+    assert.doesNotThrow(() => validateToolArguments("create_purchase_order", schema, oneRecord(FULL_CREATE_ARGS)));
 
     assert.deepEqual(definition.annotations, {
       title: "Create QuickBooks purchase order",

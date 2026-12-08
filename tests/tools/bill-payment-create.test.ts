@@ -1,16 +1,27 @@
 import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 
-import { handleCreateBillPayment } from "../../src/tools/handlers/bill-payment.js";
+import type QuickBooks from "node-quickbooks";
+import * as billPaymentHandlers from "../../src/tools/handlers/bill-payment.js";
 import { clearLookupCache } from "../../src/client/cache.js";
+import type { RecordsArgs, ToolResult } from "../../src/tools/records.js";
 import { NORTH, fakeClient, rejectionOf, type FakeClient } from "./bill-payment-fixtures.js";
+import { oneRecord } from "./records-helpers.js";
 
 beforeEach(() => clearLookupCache());
 
-type CreateArgs = Parameters<typeof handleCreateBillPayment>[1];
-// No cast: a call without bills or payment_account must type-check against the
-// handler's own args type.
-type Request = Omit<CreateArgs, "txn_date"> & { txn_date?: string };
+type RecordsHandler = (client: QuickBooks, args: RecordsArgs) => Promise<ToolResult>;
+const handleCreateBillPayment = billPaymentHandlers.handleCreateBillPayment as unknown as RecordsHandler;
+
+// One record's arguments as a test writes them, draft included.
+type Request = {
+  txn_date?: string;
+  payment_account?: string;
+  bills?: Array<{ bill_id: string; amount?: number }>;
+  credits?: Array<{ vendor_credit_id: string; amount?: number }>;
+  linked_txns?: Array<{ txn_type: string; txn_id: string; amount?: number }>;
+  draft?: boolean;
+};
 
 const CHECKING_REF = { value: "10", name: "1010 Checking" };
 
@@ -18,11 +29,11 @@ const CHECKING_REF = { value: "10", name: "1010 Checking" };
 type CreateResult = { content: Array<{ type: string; text: string }>; isError?: boolean };
 
 async function createResult(fake: FakeClient, args: Request): Promise<CreateResult> {
-  return handleCreateBillPayment(fake.client, {
+  return handleCreateBillPayment(fake.client, oneRecord({
     vendor_name: "North Produce",
     txn_date: "2026-07-15",
     ...args,
-  });
+  }));
 }
 
 async function create(fake: FakeClient, args: Request): Promise<string> {
@@ -359,7 +370,7 @@ describe("create_bill_payment — the created payment is checked against what wa
     ]);
     assert.deepEqual(blockAfter(text, "Booked by QuickBooks:"), ["Bill 101: $250.00 (charge)", "Total: $250.00"]);
     assert.ok(text.includes("Nothing was undone."), text);
-    assert.ok(text.includes('delete_entity (entity_type "bill_payment", id "950")'), text);
+    assert.ok(text.includes('delete_entity (records: [{ entity_type: "bill_payment", id: "950" }], confirm: true)'), text);
     assert.ok(text.includes("Do not re-run create_bill_payment for this payment"), text);
     assert.ok(text.split("\n").at(-1)?.startsWith("View in QuickBooks: "), text);
     assertNothingAfterCreate(fake);

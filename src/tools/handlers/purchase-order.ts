@@ -44,6 +44,8 @@ import {
   type QBAddress,
 } from "../../utils/index.js";
 import { formatAttachmentLines } from "./attachment.js";
+import { deleteEntityCall } from "./delete.js";
+import { runRecords, type RecordPlan, type RecordSpec, type RecordsArgs, type ToolResult } from "../records.js";
 
 type Ref = { value: string; name?: string };
 
@@ -270,27 +272,42 @@ function bookedLines(po: PurchaseOrderBody): string[] {
   ];
 }
 
-export async function handleCreatePurchaseOrder(
-  client: QuickBooks,
-  args: {
-    vendor_name?: string;
-    vendor_id?: string;
-    txn_date: string;
-    doc_number?: string;
-    status?: PurchaseOrderStatus;
-    ship_method?: string;
-    ship_to?: string | string[];
-    memo?: string;
-    vendor_message?: string;
-    lines: ExpenseLineInput[];
-    draft?: boolean;
-  }
-): Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }> {
+/**
+ * Refuse a Ref no. that two records of one call share. assertDocNumberFree sees
+ * only what QBO already holds, not the other records about to be written.
+ */
+function sharedDocNumbers(records: Array<{ doc_number?: string }>): string[] {
+  const byNumber = new Map<string, number[]>();
+  records.forEach((record, i) => {
+    const { doc_number } = trimHeaderText(record);
+    if (doc_number) byNumber.set(doc_number, [...(byNumber.get(doc_number) ?? []), i]);
+  });
+  return [...byNumber]
+    .filter(([, indexes]) => indexes.length > 1)
+    .map(([docNumber, indexes]) =>
+      `${indexes.map(i => `records[${i}]`).join(", ")} share Ref no. ${docNumber}; each purchase order needs its own.`
+    );
+}
+
+type CreatePurchaseOrderRecord = {
+  vendor_name?: string;
+  vendor_id?: string;
+  txn_date: string;
+  doc_number?: string;
+  status?: PurchaseOrderStatus;
+  ship_method?: string;
+  ship_to?: string | string[];
+  memo?: string;
+  vendor_message?: string;
+  lines: ExpenseLineInput[];
+};
+
+async function planCreatePurchaseOrder(client: QuickBooks, record: CreatePurchaseOrderRecord): Promise<RecordPlan> {
   const {
     vendor_name, vendor_id, txn_date, status = "Open",
-    ship_to, memo, vendor_message, lines, draft = true,
-  } = args;
-  const { doc_number, ship_method } = trimHeaderText(args);
+    ship_to, memo, vendor_message, lines,
+  } = record;
+  const { doc_number, ship_method } = trimHeaderText(record);
 
   if (!lines || lines.length === 0) {
     throw new Error("At least one line is required");
@@ -347,10 +364,10 @@ export async function handleCreatePurchaseOrder(
     Line: resolvedLines.map(expenseLinePayload),
   };
 
-  if (draft) {
+  const preview = (): string => {
     // The Ship to rows and every line are read off what the payload carries, so
     // the preview cannot say something the write does not send.
-    const preview = [
+    return [
       "DRAFT - Purchase Order Preview",
       "",
       `Vendor: ${vendorRef.name}`,
@@ -368,53 +385,73 @@ export async function handleCreatePurchaseOrder(
       "",
       "Set draft=false to create this purchase order.",
     ].join("\n");
+  };
 
-    return { content: [{ type: "text", text: preview }] };
-  }
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.createPurchaseOrder(poObject, cb)
+    ) as Promise<Record<string, unknown>>;
 
-  const result = await promisifyWrite<unknown>((cb) =>
-    client.createPurchaseOrder(poObject, cb)
-  ) as PurchaseOrderBody;
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as PurchaseOrderBody;
 
-  const summary = [
-    `ID: ${result.Id}`,
-    `Vendor: ${vendorRef.name}`,
-    `Ref no.: ${result.DocNumber || "(auto-assigned)"}`,
-    `Date: ${txn_date}`,
-    `Status: ${result.POStatus || status}`,
-  ];
+    const summary = [
+      `ID: ${result.Id}`,
+      `Vendor: ${vendorRef.name}`,
+      `Ref no.: ${result.DocNumber || "(auto-assigned)"}`,
+      `Date: ${txn_date}`,
+      `Status: ${result.POStatus || status}`,
+    ];
 
-  // Returned, not thrown: the purchase order exists, so the caller must be told
-  // what was booked rather than see a failure and retry. Nothing is undone here.
-  const differences = poBookedDifferences(poObject, result);
-  if (differences.length > 0) {
-    const mismatch = [
-      "Purchase Order Created — NOT AS PREVIEWED",
-      "",
-      `QuickBooks created purchase order ${result.Id} but booked it differently from what was sent:`,
-      ...differences.map(d => `  ${d}`),
-      "",
-      "Booked by QuickBooks:",
-      ...bookedLines(result),
+    // Returned, not thrown: the purchase order exists, so the caller must be told
+    // what was booked rather than see a failure and retry. Nothing is undone here.
+    const differences = poBookedDifferences(poObject, result);
+    if (differences.length > 0) {
+      const mismatch = [
+        "Purchase Order Created — NOT AS PREVIEWED",
+        "",
+        `QuickBooks created purchase order ${result.Id} but booked it differently from what was sent:`,
+        ...differences.map(d => `  ${d}`),
+        "",
+        "Booked by QuickBooks:",
+        ...bookedLines(result),
+        "",
+        ...summary,
+        "",
+        "Nothing was undone. Review this purchase order in QuickBooks; if it is not wanted, delete it with " +
+          `${deleteEntityCall("purchase_order", String(result.Id))}.`,
+        "Do not re-run create_purchase_order for this purchase order: a repeat would book a second one.",
+      ].join("\n");
+
+      return { text: mismatch, isError: true };
+    }
+
+    const response = [
+      "Purchase Order Created!",
       "",
       ...summary,
-      "",
-      "Nothing was undone. Review this purchase order in QuickBooks; if it is not wanted, delete it with " +
-        `delete_entity (entity_type "purchase_order", id "${result.Id}").`,
-      "Do not re-run create_purchase_order for this purchase order: a repeat would book a second one.",
+      `Total: $${formatDollars(totalCents)}`,
     ].join("\n");
 
-    return { content: [{ type: "text", text: mismatch }], isError: true };
-  }
+    return { text: response };
+  };
 
-  const response = [
-    "Purchase Order Created!",
-    "",
-    ...summary,
-    `Total: $${formatDollars(totalCents)}`,
-  ].join("\n");
+  const identify = () => `Purchase order of $${formatDollars(totalCents)} to ${vendorRef.name} on ${txn_date}`;
 
-  return { content: [{ type: "text", text: response }] };
+  return { body: poObject as Record<string, unknown>, preview, send, report, identify };
+}
+
+const createPurchaseOrderSpec: RecordSpec<CreatePurchaseOrderRecord> = {
+  entity: "PurchaseOrder",
+  operation: "create",
+  gate: "draft",
+  plan: planCreatePurchaseOrder,
+  checkAcross: sharedDocNumbers,
+};
+
+/** create_purchase_order: one or several purchase orders (see runRecords). */
+export function handleCreatePurchaseOrder(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, createPurchaseOrderSpec);
 }
 
 export async function handleGetPurchaseOrder(
@@ -456,6 +493,20 @@ export async function handleGetPurchaseOrder(
   return outputReport(`purchase-order-${id}`, po, lines.join("\n"));
 }
 
+type EditPurchaseOrderRecord = {
+  id: string;
+  vendor_name?: string;
+  vendor_id?: string;
+  txn_date?: string;
+  doc_number?: string;
+  status?: PurchaseOrderStatus;
+  ship_method?: string;
+  ship_to?: string | string[];
+  memo?: string;
+  vendor_message?: string;
+  lines?: ExpenseLineChange[];
+};
+
 /**
  * Edit a purchase order: always sparse, and minimal.
  *
@@ -473,25 +524,9 @@ export async function handleGetPurchaseOrder(
  * booking is compared with what was sent, and only what was sent: a field the
  * edit did not name is never read, so it cannot raise a false alarm.
  */
-export async function handleEditPurchaseOrder(
-  client: QuickBooks,
-  args: {
-    id: string;
-    vendor_name?: string;
-    vendor_id?: string;
-    txn_date?: string;
-    doc_number?: string;
-    status?: PurchaseOrderStatus;
-    ship_method?: string;
-    ship_to?: string | string[];
-    memo?: string;
-    vendor_message?: string;
-    lines?: ExpenseLineChange[];
-    draft?: boolean;
-  }
-): Promise<{ content: Array<{ type: string; text: string }>; isError?: boolean }> {
-  const { id, vendor_name, vendor_id, txn_date, status, ship_to, memo, vendor_message, lines: lineChanges, draft = true } = args;
-  const { doc_number, ship_method } = trimHeaderText(args);
+async function planEditPurchaseOrder(client: QuickBooks, record: EditPurchaseOrderRecord): Promise<RecordPlan> {
+  const { id, vendor_name, vendor_id, txn_date, status, ship_to, memo, vendor_message, lines: lineChanges } = record;
+  const { doc_number, ship_method } = trimHeaderText(record);
 
   if (status !== undefined && !PO_STATUSES.includes(status)) {
     throw new Error(`status must be one of ${PO_STATUSES.join(", ")} (got "${status}").`);
@@ -561,7 +596,7 @@ export async function handleEditPurchaseOrder(
     ...(newLines && { Line: newLines }),
   };
 
-  if (draft) {
+  const preview = (): string => {
     // Every row is read off the payload (or the stored record, for "before"),
     // so the preview cannot say something the write does not send.
     const preview = [
@@ -601,37 +636,57 @@ export async function handleEditPurchaseOrder(
     }
 
     preview.push("", "Set draft=false to apply these changes.");
-    return { content: [{ type: "text", text: preview.join("\n") }] };
-  }
-
-  const result = await promisifyWrite<unknown>((cb) =>
-    client.updatePurchaseOrder(updated, cb)
-  ) as PurchaseOrderBody;
-
-  // Returned, not thrown: the purchase order was updated, so the caller must be
-  // told what was booked rather than see a failure and retry. Nothing is undone.
-  const differences = poBookedDifferences(updated, result);
-  if (differences.length > 0) {
-    const mismatch = [
-      "Purchase Order Updated — NOT AS PREVIEWED",
-      "",
-      `QuickBooks updated purchase order ${id} but booked it differently from what was sent:`,
-      ...differences.map(d => `  ${d}`),
-      "",
-      "Booked by QuickBooks:",
-      ...bookedLines(result),
-      "",
-      `ID: ${id}`,
-      `New SyncToken: ${result.SyncToken}`,
-      "",
-      "Nothing was undone. Read the purchase order back with get_purchase_order before editing it again, " +
-        "because its SyncToken has advanced.",
-    ].join("\n");
-
-    return { content: [{ type: "text", text: mismatch }], isError: true };
-  }
-
-  return {
-    content: [{ type: "text", text: formatUpdateResult("Purchase Order", id, current.SyncToken, result.SyncToken) }],
+    return preview.join("\n");
   };
+
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.updatePurchaseOrder(updated, cb)
+    ) as Promise<Record<string, unknown>>;
+
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as PurchaseOrderBody;
+
+    // Returned, not thrown: the purchase order was updated, so the caller must be
+    // told what was booked rather than see a failure and retry. Nothing is undone.
+    const differences = poBookedDifferences(updated, result);
+    if (differences.length > 0) {
+      const mismatch = [
+        "Purchase Order Updated — NOT AS PREVIEWED",
+        "",
+        `QuickBooks updated purchase order ${id} but booked it differently from what was sent:`,
+        ...differences.map(d => `  ${d}`),
+        "",
+        "Booked by QuickBooks:",
+        ...bookedLines(result),
+        "",
+        `ID: ${id}`,
+        `New SyncToken: ${result.SyncToken}`,
+        "",
+        "Nothing was undone. Read the purchase order back with get_purchase_order before editing it again, " +
+          "because its SyncToken has advanced.",
+      ].join("\n");
+
+      return { text: mismatch, isError: true };
+    }
+
+    return { text: formatUpdateResult("Purchase Order", id, current.SyncToken, result.SyncToken) };
+  };
+
+  const identify = () => `Purchase Order ID ${id}`;
+
+  return { body: updated as Record<string, unknown>, preview, send, report, identify };
+}
+
+const editPurchaseOrderSpec: RecordSpec<EditPurchaseOrderRecord> = {
+  entity: "PurchaseOrder",
+  operation: "update",
+  gate: "draft",
+  plan: planEditPurchaseOrder,
+  checkAcross: sharedDocNumbers,
+};
+
+/** edit_purchase_order: one or several purchase orders (see runRecords). */
+export function handleEditPurchaseOrder(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, editPurchaseOrderSpec);
 }

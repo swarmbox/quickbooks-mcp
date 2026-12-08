@@ -23,6 +23,8 @@ import {
 } from "../../client/index.js";
 import { buildQboUrl, validateAmount, toDollars, formatDollars } from "../../utils/index.js";
 import type { AccountCache } from "../../types/index.js";
+import { runRecords } from "../records.js";
+import type { RecordPlan, RecordsArgs, RecordSpec, ToolResult } from "../records.js";
 
 // The account types a transfer can legitimately touch. Restricted for the reason
 // #24 gave create_bill_payment: this tool moves money, and an unrestricted
@@ -82,18 +84,16 @@ function resolveTransferAccount(cache: AccountCache, account: string, label: str
   );
 }
 
-export async function handleCreateTransfer(
-  client: QuickBooks,
-  args: {
-    from_account: string;
-    to_account: string;
-    amount: number;
-    txn_date: string;
-    private_note?: string;
-    draft?: boolean;
-  }
-): Promise<{ content: Array<{ type: string; text: string }> }> {
-  const { from_account, to_account, amount, txn_date, private_note, draft = true } = args;
+type CreateTransferRecord = {
+  from_account: string;
+  to_account: string;
+  amount: number;
+  txn_date: string;
+  private_note?: string;
+};
+
+async function planCreateTransfer(client: QuickBooks, record: CreateTransferRecord): Promise<RecordPlan> {
+  const { from_account, to_account, amount, txn_date, private_note } = record;
 
   if (!from_account || !to_account) {
     throw new Error("Both from_account and to_account are required");
@@ -125,8 +125,8 @@ export async function handleCreateTransfer(
     ...(private_note && { PrivateNote: private_note }),
   };
 
-  if (draft) {
-    const preview = [
+  const preview = (): string => {
+    return [
       "DRAFT - Transfer Preview",
       "",
       `From: ${fromRef.name}`,
@@ -140,15 +140,17 @@ export async function handleCreateTransfer(
       "",
       "Set draft=false to create this transfer.",
     ].join("\n");
+  };
 
-    return { content: [{ type: "text", text: preview }] };
-  }
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.createTransfer(transfer, cb)
+    ) as Promise<Record<string, unknown>>;
 
-  const result = (await promisifyWrite<unknown>((cb) =>
-    client.createTransfer(transfer, cb)
-  )) as { Id: string };
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as { Id: string };
 
-  const response = [
+    const response = [
     "Transfer Created!",
     "",
     `From: ${fromRef.name}`,
@@ -160,5 +162,22 @@ export async function handleCreateTransfer(
     `View in QuickBooks: ${buildQboUrl("transfer", "txnId", result.Id)}`,
   ].join("\n");
 
-  return { content: [{ type: "text", text: response }] };
+    return { text: response };
+  };
+
+  const identify = () =>
+    `Transfer of $${formatDollars(amountCents)} from ${fromRef.name} to ${toRef.name} on ${txn_date}`;
+
+  return { body: transfer, preview, send, report, identify };
+}
+
+const createTransferSpec: RecordSpec<CreateTransferRecord> = {
+  entity: "Transfer",
+  operation: "create",
+  gate: "draft",
+  plan: planCreateTransfer,
+};
+
+export function handleCreateTransfer(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, createTransferSpec);
 }

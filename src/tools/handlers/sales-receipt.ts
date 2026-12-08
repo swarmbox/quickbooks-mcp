@@ -1,4 +1,4 @@
-// Handlers for sales receipt tools (get, edit)
+// Handlers for sales receipt tools (create, get, edit)
 
 import QuickBooks from "node-quickbooks";
 import { formatAttachmentLines } from "./attachment.js";
@@ -15,6 +15,8 @@ import {
   toQboRef,
 } from "../../client/index.js";
 import { buildQboUrl, toDollars, formatDollars, sumCents, outputReport, formatUpdateResult, resolveItemLineAmount } from "../../utils/index.js";
+import { runRecords } from "../records.js";
+import type { RecordPlan, RecordsArgs, RecordSpec, ToolResult } from "../records.js";
 
 interface SalesReceiptLineChange {
   line_id?: string;
@@ -36,26 +38,24 @@ interface CreateSalesReceiptLine {
   description?: string;
 }
 
-export async function handleCreateSalesReceipt(
-  client: QuickBooks,
-  args: {
-    txn_date: string;
-    customer_name?: string;
-    customer_id?: string;
-    deposit_to_account?: string;
-    department_name?: string;
-    department_id?: string;
-    memo?: string;
-    doc_number?: string;
-    lines: CreateSalesReceiptLine[];
-    draft?: boolean;
-  }
-): Promise<{ content: Array<{ type: string; text: string }> }> {
+type CreateSalesReceiptRecord = {
+  txn_date: string;
+  customer_name?: string;
+  customer_id?: string;
+  deposit_to_account?: string;
+  department_name?: string;
+  department_id?: string;
+  memo?: string;
+  doc_number?: string;
+  lines: CreateSalesReceiptLine[];
+};
+
+async function planCreateSalesReceipt(client: QuickBooks, record: CreateSalesReceiptRecord): Promise<RecordPlan> {
   const {
     txn_date, customer_name, customer_id,
     deposit_to_account, department_name, department_id,
-    memo, doc_number, lines, draft = true,
-  } = args;
+    memo, doc_number, lines,
+  } = record;
 
   if (!lines || lines.length === 0) {
     throw new Error("At least one line is required");
@@ -137,8 +137,8 @@ export async function handleCreateSalesReceipt(
     })),
   };
 
-  if (draft) {
-    const preview = [
+  const preview = (): string => {
+    return [
       "DRAFT - Sales Receipt Preview",
       "",
       `Customer: ${customerRef?.name || "(none)"}`,
@@ -156,33 +156,47 @@ export async function handleCreateSalesReceipt(
       "",
       "Set draft=false to create this sales receipt.",
     ].join("\n");
-
-    return {
-      content: [{ type: "text", text: preview }],
-    };
-  }
-
-  // Create the sales receipt
-  const result = await promisifyWrite<unknown>((cb) =>
-    client.createSalesReceipt(srObject, cb)
-  ) as { Id: string; DocNumber?: string };
-
-  const qboUrl = buildQboUrl("salesreceipt", "txnId", result.Id);
-
-  const response = [
-    "Sales Receipt Created!",
-    "",
-    `Customer: ${customerRef?.name || "(none)"}`,
-    `Ref no.: ${result.DocNumber || "(auto-assigned)"}`,
-    `Date: ${txn_date}`,
-    `Total: $${formatDollars(totalCents)}`,
-    "",
-    `View in QuickBooks: ${qboUrl}`,
-  ].join("\n");
-
-  return {
-    content: [{ type: "text", text: response }],
   };
+
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.createSalesReceipt(srObject, cb)
+    ) as Promise<Record<string, unknown>>;
+
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as { Id: string; DocNumber?: string };
+
+    const qboUrl = buildQboUrl("salesreceipt", "txnId", result.Id);
+
+    const response = [
+      "Sales Receipt Created!",
+      "",
+      `Customer: ${customerRef?.name || "(none)"}`,
+      `Ref no.: ${result.DocNumber || "(auto-assigned)"}`,
+      `Date: ${txn_date}`,
+      `Total: $${formatDollars(totalCents)}`,
+      "",
+      `View in QuickBooks: ${qboUrl}`,
+    ].join("\n");
+
+    return { text: response };
+  };
+
+  const identify = () =>
+    `Sales Receipt of $${formatDollars(totalCents)} to ${customerRef?.name || "(no customer)"} on ${txn_date}`;
+
+  return { body: srObject, preview, send, report, identify };
+}
+
+const createSalesReceiptSpec: RecordSpec<CreateSalesReceiptRecord> = {
+  entity: "SalesReceipt",
+  operation: "create",
+  gate: "draft",
+  plan: planCreateSalesReceipt,
+};
+
+export function handleCreateSalesReceipt(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, createSalesReceiptSpec);
 }
 
 export async function handleGetSalesReceipt(
@@ -258,20 +272,18 @@ export async function handleGetSalesReceipt(
   return outputReport(`salesreceipt-${salesReceipt.Id}`, salesReceipt, lines.join('\n'));
 }
 
-export async function handleEditSalesReceipt(
-  client: QuickBooks,
-  args: {
-    id: string;
-    txn_date?: string;
-    memo?: string;
-    customer_name?: string;
-    deposit_to_account?: string;
-    department_name?: string;
-    lines?: SalesReceiptLineChange[];
-    draft?: boolean;
-  }
-): Promise<{ content: Array<{ type: string; text: string }> }> {
-  const { id, txn_date, memo, customer_name, deposit_to_account, department_name, lines: lineChanges, draft = true } = args;
+type EditSalesReceiptRecord = {
+  id: string;
+  txn_date?: string;
+  memo?: string;
+  customer_name?: string;
+  deposit_to_account?: string;
+  department_name?: string;
+  lines?: SalesReceiptLineChange[];
+};
+
+async function planEditSalesReceipt(client: QuickBooks, record: EditSalesReceiptRecord): Promise<RecordPlan> {
+  const { id, txn_date, memo, customer_name, deposit_to_account, department_name, lines: lineChanges } = record;
 
   // Fetch current SalesReceipt
   const current = await promisify<unknown>((cb) =>
@@ -329,7 +341,6 @@ export async function handleEditSalesReceipt(
 
   // Resolve deposit_to_account if provided (needs account cache)
   if (deposit_to_account !== undefined) {
-    const { getAccountCache } = await import("../../client/index.js");
     const acctCache = await getAccountCache(client);
     updated.DepositToAccountRef = toQboRef(
       resolveAccountRef(acctCache, deposit_to_account, { label: "Deposit account" })
@@ -420,7 +431,7 @@ export async function handleEditSalesReceipt(
 
   const qboUrl = buildQboUrl("salesreceipt", "txnId", id);
 
-  if (draft) {
+  const preview = (): string => {
     const previewLines: string[] = [
       'DRAFT - Sales Receipt Edit Preview',
       '',
@@ -460,16 +471,32 @@ export async function handleEditSalesReceipt(
     previewLines.push('');
     previewLines.push('Set draft=false to apply these changes.');
 
-    return {
-      content: [{ type: "text", text: previewLines.join('\n') }],
-    };
-  }
-
-  const result = await promisifyWrite<unknown>((cb) =>
-    client.updateSalesReceipt(updated, cb)
-  ) as { Id: string; SyncToken: string };
-
-  return {
-    content: [{ type: "text", text: formatUpdateResult("Sales Receipt", id, current.SyncToken, result.SyncToken, qboUrl) }],
+    return previewLines.join('\n');
   };
+
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.updateSalesReceipt(updated, cb)
+    ) as Promise<Record<string, unknown>>;
+
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as { Id: string; SyncToken: string };
+
+    return { text: formatUpdateResult("Sales Receipt", id, current.SyncToken, result.SyncToken, qboUrl) };
+  };
+
+  const identify = () => `Sales Receipt ID ${id}`;
+
+  return { body: updated, preview, send, report, identify };
+}
+
+const editSalesReceiptSpec: RecordSpec<EditSalesReceiptRecord> = {
+  entity: "SalesReceipt",
+  operation: "update",
+  gate: "draft",
+  plan: planEditSalesReceipt,
+};
+
+export function handleEditSalesReceipt(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, editSalesReceiptSpec);
 }

@@ -6,6 +6,7 @@ import { REPORT_NAMES } from "../reports/catalog.js";
 import { CREATE_LINKED_TXN_TYPES } from "./handlers/bill-payment-links.js";
 import { addressSchema } from "../utils/address.js";
 import { LINK_TYPES } from "../utils/entity-types.js";
+import { MAX_RECORDS } from "./record-limits.js";
 
 // The transaction types QuickBooks renders a PDF for, read off the shared table so
 // the advertised enum and the handler's refusal cannot drift apart.
@@ -38,6 +39,45 @@ const EDIT_LINES = { readOnlyHint: false, destructiveHint: false, idempotentHint
 const DELETE = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true } as const;
 const CONVERT = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } as const;
 const AUTH = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } as const;
+
+// The one switch that turns a records call from a preview into a write. It
+// applies to every record in the call.
+const GATES = {
+  draft: {
+    type: "boolean",
+    description: "If true, validate and show preview without writing (default: true)",
+  },
+  confirm: {
+    type: "boolean",
+    description: "If true, execute the deletion. If false (default), show a preview of what will be deleted.",
+  },
+};
+
+/**
+ * The input schema of a write tool that takes several records at once:
+ * { records: [record, ...] } plus its gate. `record` declares the fields of one
+ * record; `noun` names what the array holds.
+ */
+function recordsInput(
+  noun: string,
+  record: { properties: Record<string, unknown>; required: string[] },
+  gate: keyof typeof GATES
+) {
+  return {
+    type: "object",
+    properties: {
+      records: {
+        type: "array",
+        minItems: 1,
+        maxItems: MAX_RECORDS,
+        description: `One or more ${noun}, at most ${MAX_RECORDS}; each item holds the fields of one.`,
+        items: { type: "object", ...record },
+      },
+      [gate]: GATES[gate],
+    },
+    required: ["records"],
+  };
+}
 
 export const toolDefinitions = [
   {
@@ -373,9 +413,8 @@ export const toolDefinitions = [
   {
     name: "create_journal_entry",
     annotations: { title: "Create QuickBooks journal entry", ...CREATE },
-    description: "Create a journal entry. Accepts account/department/class/entity names (will lookup IDs automatically). Validates debits=credits before creating. Lines may carry an entity (vendor, customer, or employee) — QuickBooks requires one on any line posting to Accounts Receivable or Accounts Payable. Returns entry details and a link to view in QuickBooks.",
-    inputSchema: {
-      type: "object",
+    description: "Create one or more journal entries. Accepts account/department/class/entity names (will lookup IDs automatically). Validates debits=credits before creating. Lines may carry an entity (vendor, customer, or employee) — QuickBooks requires one on any line posting to Accounts Receivable or Accounts Payable. Returns entry details and a link to view in QuickBooks.",
+    inputSchema: recordsInput("journal entries to create", {
       properties: {
         txn_date: {
           type: "string",
@@ -445,17 +484,13 @@ export const toolDefinitions = [
             required: ["amount", "posting_type"],
           },
         },
-        draft: {
-          type: "boolean",
-          description: "If true, validate and show preview without creating (default: true)",
-        },
         doc_number: {
           type: "string",
           description: "Journal number (shown as 'Journal no.' in QuickBooks). If not specified, QuickBooks will auto-assign the next number.",
         },
       },
       required: ["txn_date", "lines"],
-    },
+    }, "draft"),
   },
   {
     name: "get_journal_entry",
@@ -475,9 +510,8 @@ export const toolDefinitions = [
   {
     name: "edit_journal_entry",
     annotations: { title: "Edit QuickBooks journal entry", ...EDIT_LINES },
-    description: "Modify an existing journal entry. Can update date, memo, doc_number, and/or lines. For lines: provide line_id to update existing line, omit line_id to add new line, set delete=true to remove a line. A line_id preserves the line's existing entity, class and department unless one is given (entity_name/entity_id, class_name/class_id, department_name); pass \"\" for entity_name, class_name or department_name to clear it. Validates debits=credits before saving.",
-    inputSchema: {
-      type: "object",
+    description: "Modify one or more existing journal entries. Can update date, memo, doc_number, and/or lines. For lines: provide line_id to update existing line, omit line_id to add new line, set delete=true to remove a line. A line_id preserves the line's existing entity, class and department unless one is given (entity_name/entity_id, class_name/class_id, department_name); pass \"\" for entity_name, class_name or department_name to clear it. Validates debits=credits before saving.",
+    inputSchema: recordsInput("journal entry edits", {
       properties: {
         id: {
           type: "string",
@@ -554,20 +588,15 @@ export const toolDefinitions = [
             },
           },
         },
-        draft: {
-          type: "boolean",
-          description: "If true, validate and show preview without saving (default: true)",
-        },
       },
       required: ["id"],
-    },
+    }, "draft"),
   },
   {
     name: "create_bill",
     annotations: { title: "Create QuickBooks bill", ...CREATE },
-    description: "Create a vendor bill. Accepts vendor/account/department names (will lookup IDs automatically). Optionally set payment terms with sales_term_ref (e.g., 'Net 30'); without due_date the due date is computed from the bill date and the term's days. Note: DepartmentRef is header-level only — for multi-department splits, create separate bills (one per department). Returns bill details and a link to view in QuickBooks.",
-    inputSchema: {
-      type: "object",
+    description: "Create one or more vendor bills. Accepts vendor/account/department names (will lookup IDs automatically). Optionally set payment terms with sales_term_ref (e.g., 'Net 30'); without due_date the due date is computed from the bill date and the term's days. Note: DepartmentRef is header-level only — for multi-department splits, create separate bills (one per department). Returns bill details and a link to view in QuickBooks.",
+    inputSchema: recordsInput("bills to create", {
       properties: {
         vendor_name: {
           type: "string",
@@ -666,13 +695,9 @@ export const toolDefinitions = [
             },
           },
         },
-        draft: {
-          type: "boolean",
-          description: "If true, validate and show preview without creating (default: true)",
-        },
       },
       required: ["txn_date", "lines"],
-    },
+    }, "draft"),
   },
   {
     name: "get_bill",
@@ -707,15 +732,14 @@ export const toolDefinitions = [
   {
     name: "edit_purchase_order",
     annotations: { title: "Edit QuickBooks purchase order", ...EDIT_LINES },
-    description: "Modify an existing purchase order. Draft by default: the preview shows each change as before → after, and nothing is saved until draft=false. " +
+    description: "Modify one or more existing purchase orders. Draft by default: the preview shows each change as before → after, and nothing is saved until draft=false. " +
       "Only the fields you pass change. ship_to replaces the whole address (any city, state or postal code already on it is removed), and an empty ship_to (\"\" or []) clears it; an edit without ship_to leaves the stored address untouched, so read-back text is never re-sent by accident. ship_to takes any number of rows, up to 2000 characters in total; rows past the fifth show on separate lines in QuickBooks but read back joined with spaces. ship_method: \"\" clears the ship via. " +
       "Vendor and item names must match exactly (case-insensitive); there is no partial matching. " +
       "A QuickBooks purchase order carries no due date, so a delivery date belongs in memo, vendor_message or a line description. " +
       "For lines: give line_id to change an existing line, omit it to append a new one, set delete=true to remove one; lines you do not name stay as they are. " +
       "A Ref no. another purchase order already uses is refused, and doc_number cannot be cleared. " +
       "After saving, QuickBooks' booking is compared with what was sent, and any difference is reported as an error (the purchase order is still updated).",
-    inputSchema: {
-      type: "object",
+    inputSchema: recordsInput("purchase order edits", {
       properties: {
         id: {
           type: "string",
@@ -819,20 +843,15 @@ export const toolDefinitions = [
             },
           },
         },
-        draft: {
-          type: "boolean",
-          description: "If true, validate and show preview without saving (default: true)",
-        },
       },
       required: ["id"],
-    },
+    }, "draft"),
   },
   {
     name: "edit_bill",
     annotations: { title: "Edit QuickBooks bill", ...EDIT_LINES },
-    description: "Modify an existing bill. Can update vendor, date, due date, payment terms, memo, and/or lines. For lines: provide line_id to update existing line, omit to add new line, set delete=true to remove. A line_id preserves the line's existing customer unless customer_name/customer_id is given; pass customer_name: \"\" to clear it. Note: DepartmentRef is header-level only — lines do not support department.",
-    inputSchema: {
-      type: "object",
+    description: "Modify one or more existing bills. Can update vendor, date, due date, payment terms, memo, and/or lines. For lines: provide line_id to update existing line, omit to add new line, set delete=true to remove. A line_id preserves the line's existing customer unless customer_name/customer_id is given; pass customer_name: \"\" to clear it. Note: DepartmentRef is header-level only — lines do not support department.",
+    inputSchema: recordsInput("bill edits", {
       properties: {
         id: {
           type: "string",
@@ -927,13 +946,9 @@ export const toolDefinitions = [
             },
           },
         },
-        draft: {
-          type: "boolean",
-          description: "If true, validate and show preview without saving (default: true)",
-        },
       },
       required: ["id"],
-    },
+    }, "draft"),
   },
   {
     name: "get_expense",
@@ -953,9 +968,8 @@ export const toolDefinitions = [
   {
     name: "edit_expense",
     annotations: { title: "Edit QuickBooks expense", ...EDIT_LINES },
-    description: "Modify an existing expense (Purchase). Can update date, memo, payment account, payee, and/or lines. The payee may be a vendor, customer, or employee — set entity_type to say which (defaults to Vendor). Note: PaymentType (Cash/Check/CreditCard) cannot be changed after creation.",
-    inputSchema: {
-      type: "object",
+    description: "Modify one or more existing expenses (Purchases). Can update date, memo, payment account, payee, and/or lines. The payee may be a vendor, customer, or employee — set entity_type to say which (defaults to Vendor). Note: PaymentType (Cash/Check/CreditCard) cannot be changed after creation.",
+    inputSchema: recordsInput("expense edits", {
       properties: {
         id: {
           type: "string",
@@ -1051,24 +1065,19 @@ export const toolDefinitions = [
           enum: ["Vendor", "Customer", "Employee"],
           description: "Which name list entity_name/entity_id refers to. Defaults to Vendor.",
         },
-        draft: {
-          type: "boolean",
-          description: "If true, validate and show preview without saving (default: true)",
-        },
       },
       required: ["id"],
-    },
+    }, "draft"),
   },
   {
     name: "create_purchase_order",
     annotations: { title: "Create QuickBooks purchase order", ...CREATE },
-    description: "Create a vendor purchase order. Draft by default: the preview shows exactly what would be sent, and nothing is saved until draft=false. " +
+    description: "Create one or more vendor purchase orders. Draft by default: the preview shows exactly what would be sent, and nothing is saved until draft=false. " +
       "Vendor and item names must match exactly (case-insensitive); there is no partial matching, and an item is named by its Parent:Child path, or by item_id. " +
       "A QuickBooks purchase order carries no due date, so a delivery date belongs in memo, vendor_message or a line description. " +
       "ship_to takes any number of rows, up to 2000 characters in total (more is refused); rows past the fifth show on separate lines in QuickBooks but read back joined with spaces. " +
       "A Ref no. another purchase order already uses is refused. After creating, QuickBooks' booking is compared with what was sent, and any difference is reported as an error (the purchase order still exists).",
-    inputSchema: {
-      type: "object",
+    inputSchema: recordsInput("purchase orders to create", {
       properties: {
         vendor_name: {
           type: "string",
@@ -1164,20 +1173,15 @@ export const toolDefinitions = [
             },
           },
         },
-        draft: {
-          type: "boolean",
-          description: "If true, validate and show preview without creating (default: true)",
-        },
       },
       required: ["txn_date", "lines"],
-    },
+    }, "draft"),
   },
   {
     name: "create_expense",
     annotations: { title: "Create QuickBooks expense", ...CREATE },
-    description: "Create an expense (Purchase). Accepts account/department/payee names (will lookup IDs automatically). Covers Cash, Check, and Credit Card payment types. The payee may be a vendor, customer, or employee — set entity_type to say which (defaults to Vendor). Note: PaymentType cannot be changed after creation. DepartmentRef is header-level only. Returns expense details and a link to view in QuickBooks.",
-    inputSchema: {
-      type: "object",
+    description: "Create one or more expenses (Purchases). Accepts account/department/payee names (will lookup IDs automatically). Covers Cash, Check, and Credit Card payment types. The payee may be a vendor, customer, or employee — set entity_type to say which (defaults to Vendor). Note: PaymentType cannot be changed after creation. DepartmentRef is header-level only. Returns expense details and a link to view in QuickBooks.",
+    inputSchema: recordsInput("expenses to create", {
       properties: {
         payment_type: {
           type: "string",
@@ -1278,13 +1282,9 @@ export const toolDefinitions = [
             },
           },
         },
-        draft: {
-          type: "boolean",
-          description: "If true, validate and show preview without creating (default: true)",
-        },
       },
       required: ["payment_type", "payment_account", "txn_date", "lines"],
-    },
+    }, "draft"),
   },
   {
     name: "get_sales_receipt",
@@ -1304,9 +1304,8 @@ export const toolDefinitions = [
   {
     name: "edit_sales_receipt",
     annotations: { title: "Edit QuickBooks sales receipt", ...EDIT_LINES },
-    description: "Modify an existing sales receipt. Can update date, memo, customer, deposit account, department, and/or lines. For lines: provide line_id to update existing line, omit line_id to add new line (requires item_name), set delete=true to remove.",
-    inputSchema: {
-      type: "object",
+    description: "Modify one or more existing sales receipts. Can update date, memo, customer, deposit account, department, and/or lines. For lines: provide line_id to update existing line, omit line_id to add new line (requires item_name), set delete=true to remove.",
+    inputSchema: recordsInput("sales receipt edits", {
       properties: {
         id: {
           type: "string",
@@ -1373,20 +1372,15 @@ export const toolDefinitions = [
             },
           },
         },
-        draft: {
-          type: "boolean",
-          description: "If true, validate and show preview without saving (default: true)",
-        },
       },
       required: ["id"],
-    },
+    }, "draft"),
   },
   {
     name: "create_sales_receipt",
     annotations: { title: "Create QuickBooks sales receipt", ...CREATE },
-    description: "Create a sales receipt. Accepts item/customer/department names (will lookup IDs automatically). Lines reference items (products/services) not accounts. Returns receipt details and a link to view in QuickBooks.",
-    inputSchema: {
-      type: "object",
+    description: "Create one or more sales receipts. Accepts item/customer/department names (will lookup IDs automatically). Lines reference items (products/services) not accounts. Returns receipt details and a link to view in QuickBooks.",
+    inputSchema: recordsInput("sales receipts to create", {
       properties: {
         txn_date: {
           type: "string",
@@ -1454,20 +1448,15 @@ export const toolDefinitions = [
             required: [],
           },
         },
-        draft: {
-          type: "boolean",
-          description: "If true, validate and show preview without creating (default: true)",
-        },
       },
       required: ["txn_date", "lines"],
-    },
+    }, "draft"),
   },
   {
     name: "create_invoice",
     annotations: { title: "Create QuickBooks invoice", ...CREATE },
-    description: "Create an invoice. Accepts item/customer/department names (will lookup IDs automatically). Either customer_name or customer_id is REQUIRED — invoices must have a customer. Lines use SalesItemLineDetail (product/service references, not accounts). Returns invoice details and a link to view in QuickBooks.",
-    inputSchema: {
-      type: "object",
+    description: "Create one or more invoices. Accepts item/customer/department names (will lookup IDs automatically). Either customer_name or customer_id is REQUIRED — invoices must have a customer. Lines use SalesItemLineDetail (product/service references, not accounts). Returns invoice details and a link to view in QuickBooks.",
+    inputSchema: recordsInput("invoices to create", {
       properties: {
         txn_date: {
           type: "string",
@@ -1555,13 +1544,9 @@ export const toolDefinitions = [
             required: [],
           },
         },
-        draft: {
-          type: "boolean",
-          description: "If true, validate and show preview without creating (default: true)",
-        },
       },
       required: ["txn_date", "lines"],
-    },
+    }, "draft"),
   },
   {
     name: "get_invoice",
@@ -1581,9 +1566,8 @@ export const toolDefinitions = [
   {
     name: "edit_invoice",
     annotations: { title: "Edit QuickBooks invoice", ...EDIT_LINES },
-    description: "Modify an existing invoice. Can update date, due date, memo, customer, department, terms, email, online payment settings, and/or lines. For lines: provide line_id to update existing line, omit line_id to add new line (requires item_name), set delete=true to remove.",
-    inputSchema: {
-      type: "object",
+    description: "Modify one or more existing invoices. Can update date, due date, memo, customer, department, terms, email, online payment settings, and/or lines. For lines: provide line_id to update existing line, omit line_id to add new line (requires item_name), set delete=true to remove.",
+    inputSchema: recordsInput("invoice edits", {
       properties: {
         id: {
           type: "string",
@@ -1670,20 +1654,15 @@ export const toolDefinitions = [
             },
           },
         },
-        draft: {
-          type: "boolean",
-          description: "If true, validate and show preview without saving (default: true)",
-        },
       },
       required: ["id"],
-    },
+    }, "draft"),
   },
   {
     name: "create_deposit",
     annotations: { title: "Create QuickBooks deposit", ...CREATE },
-    description: "Create a bank deposit. Accepts account/department/entity names (will lookup IDs automatically). Lines represent the sources of the deposit — amounts can be positive (income) or negative (fees, deductions). Each line may name the vendor, customer, or employee it came from via entity_name/entity_type. QuickBooks computes the total from line amounts. Returns deposit details and a link to view in QuickBooks.",
-    inputSchema: {
-      type: "object",
+    description: "Create one or more bank deposits. Accepts account/department/entity names (will lookup IDs automatically). Lines represent the sources of the deposit — amounts can be positive (income) or negative (fees, deductions). Each line may name the vendor, customer, or employee it came from via entity_name/entity_type. QuickBooks computes the total from line amounts. Returns deposit details and a link to view in QuickBooks.",
+    inputSchema: recordsInput("deposits to create", {
       properties: {
         deposit_to_account: {
           type: "string",
@@ -1744,13 +1723,9 @@ export const toolDefinitions = [
           type: "string",
           description: "Private memo for the deposit",
         },
-        draft: {
-          type: "boolean",
-          description: "If true, validate and show preview without creating (default: true)",
-        },
       },
       required: ["deposit_to_account", "txn_date", "lines"],
-    },
+    }, "draft"),
   },
   {
     name: "get_deposit",
@@ -1770,9 +1745,8 @@ export const toolDefinitions = [
   {
     name: "edit_deposit",
     annotations: { title: "Edit QuickBooks deposit", ...EDIT_LINES },
-    description: "Modify an existing deposit. Can update date, memo, deposit account, department, and/or lines. CRITICAL for line changes: The QB Deposit API does NOT replace lines - it merges them. Lines WITH line_id update existing lines. Lines WITHOUT line_id are ADDED as new. Lines NOT included are KEPT unchanged. To 'delete' a line, you must include ALL existing lines with their line_ids and set unwanted lines to amount: 0. Line amounts must sum to the original deposit total (use expected_total to override for corrupted deposits). Entity (vendor/customer/employee) can be set on any line, new or existing, via entity_name/entity_type; a line_id with no entity input keeps whatever entity the line already had.",
-    inputSchema: {
-      type: "object",
+    description: "Modify one or more existing deposits. Can update date, memo, deposit account, department, and/or lines. CRITICAL for line changes: The QB Deposit API does NOT replace lines - it merges them. Lines WITH line_id update existing lines. Lines WITHOUT line_id are ADDED as new. Lines NOT included are KEPT unchanged. To 'delete' a line, you must include ALL existing lines with their line_ids and set unwanted lines to amount: 0. Line amounts must sum to the original deposit total (use expected_total to override for corrupted deposits). Entity (vendor/customer/employee) can be set on any line, new or existing, via entity_name/entity_type; a line_id with no entity input keeps whatever entity the line already had.",
+    inputSchema: recordsInput("deposit edits", {
       properties: {
         id: {
           type: "string",
@@ -1833,24 +1807,19 @@ export const toolDefinitions = [
             required: ["amount", "account_name"],
           },
         },
-        draft: {
-          type: "boolean",
-          description: "If true, validate and show preview without saving (default: true)",
-        },
         expected_total: {
           type: "number",
           description: "Override total validation with this expected amount (for fixing corrupted deposits). Lines must sum to this value instead of current deposit total.",
         },
       },
       required: ["id"],
-    },
+    }, "draft"),
   },
   {
     name: "create_vendor_credit",
     annotations: { title: "Create QuickBooks vendor credit", ...CREATE },
-    description: "Create a vendor credit. Accepts vendor/account/department names (will lookup IDs automatically). Lines represent credit amounts applied to expense accounts. Returns credit details and a link to view in QuickBooks.",
-    inputSchema: {
-      type: "object",
+    description: "Create one or more vendor credits. Accepts vendor/account/department names (will lookup IDs automatically). Lines represent credit amounts applied to expense accounts. Returns credit details and a link to view in QuickBooks.",
+    inputSchema: recordsInput("vendor credits to create", {
       properties: {
         vendor_name: {
           type: "string",
@@ -1918,13 +1887,9 @@ export const toolDefinitions = [
             required: ["amount"],
           },
         },
-        draft: {
-          type: "boolean",
-          description: "If true, validate and show preview without creating (default: true)",
-        },
       },
       required: ["txn_date", "lines"],
-    },
+    }, "draft"),
   },
   {
     name: "get_vendor_credit",
@@ -1944,9 +1909,8 @@ export const toolDefinitions = [
   {
     name: "edit_vendor_credit",
     annotations: { title: "Edit QuickBooks vendor credit", ...EDIT_LINES },
-    description: "Modify an existing vendor credit. Can update vendor, date, memo, ref number, and/or lines. For lines: provide line_id to update existing line, omit line_id to add new line (requires amount and account_name), set delete=true to remove. A line_id preserves the line's existing customer unless customer_name/customer_id is given; pass customer_name: \"\" to clear it. Note: DepartmentRef is header-level only — lines do not support department.",
-    inputSchema: {
-      type: "object",
+    description: "Modify one or more existing vendor credits. Can update vendor, date, memo, ref number, and/or lines. For lines: provide line_id to update existing line, omit line_id to add new line (requires amount and account_name), set delete=true to remove. A line_id preserves the line's existing customer unless customer_name/customer_id is given; pass customer_name: \"\" to clear it. Note: DepartmentRef is header-level only — lines do not support department.",
+    inputSchema: recordsInput("vendor credit edits", {
       properties: {
         id: {
           type: "string",
@@ -2005,20 +1969,15 @@ export const toolDefinitions = [
             },
           },
         },
-        draft: {
-          type: "boolean",
-          description: "If true, validate and show preview without saving (default: true)",
-        },
       },
       required: ["id"],
-    },
+    }, "draft"),
   },
   {
     name: "create_bill_payment",
     annotations: { title: "Create QuickBooks bill payment", ...CREATE },
-    description: "Create a bill payment (the QBO 'check' / 'pay bills' flow) that applies Accounts Payable transactions for one vendor. Apply bills, vendor credits, or a JournalEntry or Deposit via linked_txns. Purchase links are refused: QuickBooks drops them from a bill payment created through the API and books the rest. The side of each (charge it settles, or credit it offsets) is derived from the transaction itself, never declared by the caller; the payment total is charges minus credits. Amounts default to each transaction's open amount and may be set lower to apply it partially. A $0 application (credits fully offsetting charges) needs no payment_account. Use this to record vendor ACH/EFT debits or checks so the bank feed can match them. Defaults to draft: true for a preview; returns payment details and a link to view in QuickBooks once committed. If QuickBooks books a total or lines that differ from what was sent, the result is an error that states what was booked; nothing is undone.",
-    inputSchema: {
-      type: "object",
+    description: "Create one or more bill payments (the QBO 'check' / 'pay bills' flow), each applying Accounts Payable transactions for one vendor. Apply bills, vendor credits, or a JournalEntry or Deposit via linked_txns. Purchase links are refused: QuickBooks drops them from a bill payment created through the API and books the rest. The side of each (charge it settles, or credit it offsets) is derived from the transaction itself, never declared by the caller; the payment total is charges minus credits. Amounts default to each transaction's open amount and may be set lower to apply it partially. A $0 application (credits fully offsetting charges) needs no payment_account. Use this to record vendor ACH/EFT debits or checks so the bank feed can match them. Defaults to draft: true for a preview; returns payment details and a link to view in QuickBooks once committed. If QuickBooks books a total or lines that differ from what was sent, the result is an error that states what was booked; nothing is undone.",
+    inputSchema: recordsInput("bill payments to create", {
       properties: {
         vendor_name: {
           type: "string",
@@ -2103,13 +2062,9 @@ export const toolDefinitions = [
             required: ["txn_type", "txn_id"],
           },
         },
-        draft: {
-          type: "boolean",
-          description: "If true, validate and show preview without creating (default: true)",
-        },
       },
       required: ["txn_date"],
-    },
+    }, "draft"),
   },
   {
     name: "convert_expense_to_bill_payment",
@@ -2155,9 +2110,8 @@ export const toolDefinitions = [
   {
     name: "create_transfer",
     annotations: { title: "Create QuickBooks transfer", ...CREATE },
-    description: "Move money between two of the company's own accounts (QuickBooks 'Transfer') — bank to bank, or a credit-card paydown. Use this rather than create_expense, which would book the outflow as an expense and never touch the receiving account, or create_journal_entry, which posts the right result but does not read as a transfer in the register or the bank-feed match screen. Defaults to draft: true for a preview.",
-    inputSchema: {
-      type: "object",
+    description: "Record one or more transfers (QuickBooks 'Transfer'), each moving money between two of the company's own accounts — bank to bank, or a credit-card paydown. Use this rather than create_expense, which would book the outflow as an expense and never touch the receiving account, or create_journal_entry, which posts the right result but does not read as a transfer in the register or the bank-feed match screen. Defaults to draft: true for a preview.",
+    inputSchema: recordsInput("transfers to record", {
       properties: {
         from_account: {
           type: "string",
@@ -2179,20 +2133,15 @@ export const toolDefinitions = [
           type: "string",
           description: "Private note on the transfer.",
         },
-        draft: {
-          type: "boolean",
-          description: "Preview without recording. Default true.",
-        },
       },
       required: ["from_account", "to_account", "amount", "txn_date"],
-    },
+    }, "draft"),
   },
   {
     name: "receive_payment",
     annotations: { title: "Receive QuickBooks customer payment", ...CREATE },
-    description: "Record a customer payment against one or more open invoices (QuickBooks 'Receive Payment'), clearing Accounts Receivable. This is the A/R counterpart to create_bill_payment. Not a deposit — create_deposit banks money without settling an invoice — and not a sales receipt, which records a sale that was paid outright and never had an invoice. Defaults to draft: true for a preview.",
-    inputSchema: {
-      type: "object",
+    description: "Record one or more customer payments (QuickBooks 'Receive Payment'), each against one or more open invoices, clearing Accounts Receivable. This is the A/R counterpart to create_bill_payment. Not a deposit — create_deposit banks money without settling an invoice — and not a sales receipt, which records a sale that was paid outright and never had an invoice. Defaults to draft: true for a preview that shows each invoice's open balance, what is being applied, and what remains.",
+    inputSchema: recordsInput("customer payments to record", {
       properties: {
         customer_name: {
           type: "string",
@@ -2238,13 +2187,9 @@ export const toolDefinitions = [
           type: "string",
           description: "Private note on the payment.",
         },
-        draft: {
-          type: "boolean",
-          description: "Preview without recording. Default true — shows each invoice's open balance, what is being applied, and what remains.",
-        },
       },
       required: ["invoices", "txn_date"],
-    },
+    }, "draft"),
   },
   {
     name: "get_bill_payment",
@@ -2264,9 +2209,8 @@ export const toolDefinitions = [
   {
     name: "delete_entity",
     annotations: { title: "Delete QuickBooks transaction", ...DELETE },
-    description: "Permanently delete a QuickBooks transaction. Supports journal entries, bills, invoices, deposits, sales receipts, expenses, vendor credits, bill payments, purchase orders, and attachments. Uses a two-step flow: first call previews what will be deleted, second call with confirm=true executes the deletion. Note: Customers cannot be deleted — use edit_customer with active=false to deactivate instead.",
-    inputSchema: {
-      type: "object",
+    description: "Permanently delete one or more QuickBooks transactions. Supports journal entries, bills, invoices, deposits, sales receipts, expenses, vendor credits, bill payments, purchase orders, and attachments. Uses a two-step flow: first call previews what will be deleted, second call with confirm=true executes the deletion. Note: Customers cannot be deleted — use edit_customer with active=false to deactivate instead.",
+    inputSchema: recordsInput("transactions to delete", {
       properties: {
         entity_type: {
           type: "string",
@@ -2277,13 +2221,9 @@ export const toolDefinitions = [
           type: "string",
           description: "The entity ID to delete.",
         },
-        confirm: {
-          type: "boolean",
-          description: "If true, execute the deletion. If false (default), show a preview of what will be deleted.",
-        },
       },
       required: ["entity_type", "id"],
-    },
+    }, "confirm"),
   },
   {
     name: "create_customer",

@@ -60,6 +60,39 @@ function unfaultedFailure(status: number, text: string): unknown {
   return Object.assign(new Error(`QuickBooks request failed (HTTP ${status}): ${body}`), { status, body });
 }
 
+/** What `qboSend` hands back: the HTTP status and the body, parsed when it is JSON. */
+export interface QboResponse {
+  status: number;
+  /** The parsed body; undefined when the body is empty or not JSON. */
+  json?: unknown;
+  text: string;
+}
+
+/**
+ * Send a JSON request and return the status and body whatever the status is.
+ * Rejects only when `fetch` itself rejects (a network failure). For a caller
+ * that must classify the response by status before reading any Fault — the
+ * batch transport, where a 5xx Fault and a 4xx Fault mean different things —
+ * rather than qboRequest, which throws on every failure.
+ */
+export async function qboSend(
+  client: QuickBooks,
+  method: "GET" | "POST",
+  path: string,
+  body?: unknown
+): Promise<QboResponse> {
+  const response = await sendQbo(client, method, path, "application/json", body);
+  const text = await response.text();
+  let json: unknown;
+  try {
+    json = text ? JSON.parse(text) : undefined;
+  } catch {
+    // Not JSON (an HTML error page, say): the caller reads `text` and `status`.
+    json = undefined;
+  }
+  return { status: response.status, ...(json !== undefined && { json }), text };
+}
+
 /**
  * Issue a request against the QuickBooks v3 REST API using the client's own
  * token, realm, and minor version.

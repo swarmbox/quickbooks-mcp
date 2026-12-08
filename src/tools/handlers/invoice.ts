@@ -5,7 +5,6 @@ import { formatAttachmentLines } from "./attachment.js";
 import {
   promisify,
   promisifyWrite,
-  getAccountCache,
   getDepartmentCache,
   resolveDepartmentInput,
   CLEARED_REF,
@@ -17,6 +16,8 @@ import {
   toQboRef,
 } from "../../client/index.js";
 import { buildQboUrl, toDollars, formatDollars, sumCents, outputReport, formatUpdateResult, resolveItemLineAmount } from "../../utils/index.js";
+import { runRecords } from "../records.js";
+import type { RecordPlan, RecordsArgs, RecordSpec, ToolResult } from "../records.js";
 
 interface InvoiceLineChange {
   line_id?: string;
@@ -38,33 +39,31 @@ interface CreateInvoiceLine {
   description?: string;
 }
 
-export async function handleCreateInvoice(
-  client: QuickBooks,
-  args: {
-    txn_date: string;
-    customer_name?: string;
-    customer_id?: string;
-    due_date?: string;
-    department_name?: string;
-    department_id?: string;
-    memo?: string;
-    customer_memo?: string;
-    bill_email?: string;
-    sales_term_ref?: string;
-    allow_online_credit_card_payment?: boolean;
-    allow_online_ach_payment?: boolean;
-    doc_number?: string;
-    lines: CreateInvoiceLine[];
-    draft?: boolean;
-  }
-): Promise<{ content: Array<{ type: string; text: string }> }> {
+type CreateInvoiceRecord = {
+  txn_date: string;
+  customer_name?: string;
+  customer_id?: string;
+  due_date?: string;
+  department_name?: string;
+  department_id?: string;
+  memo?: string;
+  customer_memo?: string;
+  bill_email?: string;
+  sales_term_ref?: string;
+  allow_online_credit_card_payment?: boolean;
+  allow_online_ach_payment?: boolean;
+  doc_number?: string;
+  lines: CreateInvoiceLine[];
+};
+
+async function planCreateInvoice(client: QuickBooks, record: CreateInvoiceRecord): Promise<RecordPlan> {
   const {
     txn_date, customer_name, customer_id,
     due_date, department_name, department_id,
     memo, customer_memo, bill_email, sales_term_ref,
     allow_online_credit_card_payment, allow_online_ach_payment,
-    doc_number, lines, draft = true,
-  } = args;
+    doc_number, lines,
+  } = record;
 
   if (!lines || lines.length === 0) {
     throw new Error("At least one line is required");
@@ -151,8 +150,8 @@ export async function handleCreateInvoice(
     })),
   };
 
-  if (draft) {
-    const preview = [
+  const preview = (): string => {
+    return [
       "DRAFT - Invoice Preview",
       "",
       `Customer: ${customerRef.name}`,
@@ -175,34 +174,48 @@ export async function handleCreateInvoice(
       "",
       "Set draft=false to create this invoice.",
     ].join("\n");
-
-    return {
-      content: [{ type: "text", text: preview }],
-    };
-  }
-
-  // Create the invoice
-  const result = await promisifyWrite<unknown>((cb) =>
-    client.createInvoice(invObject, cb)
-  ) as { Id: string; DocNumber?: string };
-
-  const qboUrl = buildQboUrl("invoice", "txnId", result.Id);
-
-  const response = [
-    "Invoice Created!",
-    "",
-    `Customer: ${customerRef.name}`,
-    `Ref no.: ${result.DocNumber || "(auto-assigned)"}`,
-    `Date: ${txn_date}`,
-    `Due Date: ${due_date || "(none)"}`,
-    `Total: $${formatDollars(totalCents)}`,
-    "",
-    `View in QuickBooks: ${qboUrl}`,
-  ].join("\n");
-
-  return {
-    content: [{ type: "text", text: response }],
   };
+
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.createInvoice(invObject, cb)
+    ) as Promise<Record<string, unknown>>;
+
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as { Id: string; DocNumber?: string };
+
+    const qboUrl = buildQboUrl("invoice", "txnId", result.Id);
+
+    const response = [
+      "Invoice Created!",
+      "",
+      `Customer: ${customerRef.name}`,
+      `Ref no.: ${result.DocNumber || "(auto-assigned)"}`,
+      `Date: ${txn_date}`,
+      `Due Date: ${due_date || "(none)"}`,
+      `Total: $${formatDollars(totalCents)}`,
+      "",
+      `View in QuickBooks: ${qboUrl}`,
+    ].join("\n");
+
+    return { text: response };
+  };
+
+  const identify = () =>
+    `Invoice of $${formatDollars(totalCents)} to ${customerRef.name} on ${txn_date}`;
+
+  return { body: invObject, preview, send, report, identify };
+}
+
+const createInvoiceSpec: RecordSpec<CreateInvoiceRecord> = {
+  entity: "Invoice",
+  operation: "create",
+  gate: "draft",
+  plan: planCreateInvoice,
+};
+
+export function handleCreateInvoice(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, createInvoiceSpec);
 }
 
 export async function handleGetInvoice(
@@ -302,29 +315,27 @@ export async function handleGetInvoice(
   return outputReport(`invoice-${invoice.Id}`, invoice, lines.join('\n'));
 }
 
-export async function handleEditInvoice(
-  client: QuickBooks,
-  args: {
-    id: string;
-    txn_date?: string;
-    due_date?: string;
-    memo?: string;
-    customer_memo?: string;
-    bill_email?: string;
-    sales_term_ref?: string;
-    allow_online_credit_card_payment?: boolean;
-    allow_online_ach_payment?: boolean;
-    customer_name?: string;
-    department_name?: string;
-    lines?: InvoiceLineChange[];
-    draft?: boolean;
-  }
-): Promise<{ content: Array<{ type: string; text: string }> }> {
+type EditInvoiceRecord = {
+  id: string;
+  txn_date?: string;
+  due_date?: string;
+  memo?: string;
+  customer_memo?: string;
+  bill_email?: string;
+  sales_term_ref?: string;
+  allow_online_credit_card_payment?: boolean;
+  allow_online_ach_payment?: boolean;
+  customer_name?: string;
+  department_name?: string;
+  lines?: InvoiceLineChange[];
+};
+
+async function planEditInvoice(client: QuickBooks, record: EditInvoiceRecord): Promise<RecordPlan> {
   const {
     id, txn_date, due_date, memo, customer_memo, bill_email,
     sales_term_ref, allow_online_credit_card_payment, allow_online_ach_payment,
-    customer_name, department_name, lines: lineChanges, draft = true,
-  } = args;
+    customer_name, department_name, lines: lineChanges,
+  } = record;
 
   // Fetch current Invoice
   const current = await promisify<unknown>((cb) =>
@@ -484,7 +495,7 @@ export async function handleEditInvoice(
 
   const qboUrl = buildQboUrl("invoice", "txnId", id);
 
-  if (draft) {
+  const preview = async (): Promise<string> => {
     const previewLines: string[] = [
       'DRAFT - Invoice Edit Preview',
       '',
@@ -529,16 +540,32 @@ export async function handleEditInvoice(
     previewLines.push('');
     previewLines.push('Set draft=false to apply these changes.');
 
-    return {
-      content: [{ type: "text", text: previewLines.join('\n') }],
-    };
-  }
-
-  const result = await promisifyWrite<unknown>((cb) =>
-    client.updateInvoice(updated, cb)
-  ) as { Id: string; SyncToken: string };
-
-  return {
-    content: [{ type: "text", text: formatUpdateResult("Invoice", id, current.SyncToken, result.SyncToken, qboUrl) }],
+    return previewLines.join('\n');
   };
+
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.updateInvoice(updated, cb)
+    ) as Promise<Record<string, unknown>>;
+
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as { Id: string; SyncToken: string };
+
+    return { text: formatUpdateResult("Invoice", id, current.SyncToken, result.SyncToken, qboUrl) };
+  };
+
+  const identify = () => `Invoice ID ${id}`;
+
+  return { body: updated, preview, send, report, identify };
+}
+
+const editInvoiceSpec: RecordSpec<EditInvoiceRecord> = {
+  entity: "Invoice",
+  operation: "update",
+  gate: "draft",
+  plan: planEditInvoice,
+};
+
+export function handleEditInvoice(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, editInvoiceSpec);
 }

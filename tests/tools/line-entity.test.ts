@@ -12,15 +12,22 @@ import assert from "node:assert/strict";
 import type QuickBooks from "node-quickbooks";
 
 import { clearLookupCache, normalizeEntityKind } from "../../src/client/index.js";
-import { handleCreateDeposit, handleEditDeposit } from "../../src/tools/handlers/deposit.js";
-import {
-  handleCreateJournalEntry,
-  handleEditJournalEntry,
-} from "../../src/tools/handlers/journal-entry.js";
-import { handleCreateExpense } from "../../src/tools/handlers/expense.js";
-import { handleCreateBill } from "../../src/tools/handlers/bill.js";
+import * as depositHandlers from "../../src/tools/handlers/deposit.js";
+import * as journalEntryHandlers from "../../src/tools/handlers/journal-entry.js";
+import * as expenseHandlers from "../../src/tools/handlers/expense.js";
+import * as billHandlers from "../../src/tools/handlers/bill.js";
+import type { RecordsArgs, ToolResult } from "../../src/tools/records.js";
+import { oneRecord } from "./records-helpers.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
+type RecordsHandler = (client: QuickBooks, args: RecordsArgs) => Promise<ToolResult>;
+
+const handleCreateBill = billHandlers.handleCreateBill as unknown as RecordsHandler;
+const handleCreateExpense = expenseHandlers.handleCreateExpense as unknown as RecordsHandler;
+const handleCreateDeposit = depositHandlers.handleCreateDeposit as unknown as RecordsHandler;
+const handleEditDeposit = depositHandlers.handleEditDeposit as unknown as RecordsHandler;
+const handleCreateJournalEntry = journalEntryHandlers.handleCreateJournalEntry as unknown as RecordsHandler;
+const handleEditJournalEntry = journalEntryHandlers.handleEditJournalEntry as unknown as RecordsHandler;
 
 const ACCOUNTS = [
   { Id: "10", Name: "Checking", FullyQualifiedName: "Checking", AcctNum: "1000", AccountType: "Bank" },
@@ -168,12 +175,12 @@ describe("normalizeEntityKind", () => {
 describe("create_deposit line entity", () => {
   it("writes a flat ReferenceType with an uppercase type", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateDeposit(client, {
+    await handleCreateDeposit(client, oneRecord({
       deposit_to_account: "1000",
       txn_date: "2026-01-15",
       draft: false,
       lines: [{ amount: 100.0, account_name: "4000", entity_name: "Acme Supply Co" }],
-    });
+    }));
 
     const detail = linesOf(sent.created[0])[0].DepositLineDetail;
     assert.deepEqual(detail.Entity, { value: "20", name: "Acme Supply Co", type: "VENDOR" });
@@ -181,7 +188,7 @@ describe("create_deposit line entity", () => {
 
   it("resolves a customer when entity_type says Customer", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateDeposit(client, {
+    await handleCreateDeposit(client, oneRecord({
       deposit_to_account: "1000",
       txn_date: "2026-01-15",
       draft: false,
@@ -193,7 +200,7 @@ describe("create_deposit line entity", () => {
           entity_type: "Customer",
         },
       ],
-    });
+    }));
 
     const detail = linesOf(sent.created[0])[0].DepositLineDetail;
     assert.deepEqual(detail.Entity, { value: "30", name: "Northwind Trading", type: "CUSTOMER" });
@@ -203,12 +210,12 @@ describe("create_deposit line entity", () => {
 
   it("looks in the vendor list, not the customer list, when entity_type is omitted", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateDeposit(client, {
+    await handleCreateDeposit(client, oneRecord({
       deposit_to_account: "1000",
       txn_date: "2026-01-15",
       draft: false,
       lines: [{ amount: 100.0, account_name: "4000", entity_name: "Acme Supply Co" }],
-    });
+    }));
 
     assert.equal(sent.customerQueries.length, 0);
   });
@@ -217,11 +224,11 @@ describe("create_deposit line entity", () => {
 describe("edit_deposit line entity", () => {
   it("preserves the existing entity when a line_id is repriced with no entity input", async () => {
     const { client, sent } = fakeClient(DEPOSIT_WITH_ENTITY);
-    await handleEditDeposit(client, {
+    await handleEditDeposit(client, oneRecord({
       id: "500",
       draft: false,
       lines: [{ line_id: "1", amount: 100.0, account_name: "4000" }],
-    });
+    }));
 
     const detail = linesOf(sent.updated[0])[0].DepositLineDetail;
     assert.deepEqual(detail.Entity, { value: "20", name: "Acme Supply Co", type: "VENDOR" });
@@ -229,14 +236,14 @@ describe("edit_deposit line entity", () => {
 
   it("sets an entity on a newly added line", async () => {
     const { client, sent } = fakeClient(DEPOSIT_WITH_ENTITY);
-    await handleEditDeposit(client, {
+    await handleEditDeposit(client, oneRecord({
       id: "500",
       draft: false,
       lines: [
         { line_id: "1", amount: 60.0, account_name: "4000" },
         { amount: 40.0, account_name: "1234", entity_name: "Acme Supply Co" },
       ],
-    });
+    }));
 
     const added = linesOf(sent.updated[0])[1];
     assert.equal(added.Id, undefined);
@@ -249,7 +256,7 @@ describe("edit_deposit line entity", () => {
 
   it("replaces the entity on an existing line when one is named", async () => {
     const { client, sent } = fakeClient(DEPOSIT_WITH_ENTITY);
-    await handleEditDeposit(client, {
+    await handleEditDeposit(client, oneRecord({
       id: "500",
       draft: false,
       lines: [
@@ -261,7 +268,7 @@ describe("edit_deposit line entity", () => {
           entity_type: "Customer",
         },
       ],
-    });
+    }));
 
     const detail = linesOf(sent.updated[0])[0].DepositLineDetail;
     assert.deepEqual(detail.Entity, { value: "30", name: "Northwind Trading", type: "CUSTOMER" });
@@ -269,11 +276,11 @@ describe("edit_deposit line entity", () => {
 
   it("clears the entity when entity_name is empty", async () => {
     const { client, sent } = fakeClient(DEPOSIT_WITH_ENTITY);
-    await handleEditDeposit(client, {
+    await handleEditDeposit(client, oneRecord({
       id: "500",
       draft: false,
       lines: [{ line_id: "1", amount: 100.0, account_name: "4000", entity_name: "" }],
-    });
+    }));
 
     const detail = linesOf(sent.updated[0])[0].DepositLineDetail;
     assert.equal("Entity" in detail, false);
@@ -282,11 +289,11 @@ describe("edit_deposit line entity", () => {
   it("names the offending line when an entity cannot be resolved", async () => {
     const { client } = fakeClient(DEPOSIT_WITH_ENTITY);
     await assert.rejects(
-      handleEditDeposit(client, {
+      handleEditDeposit(client, oneRecord({
         id: "500",
         draft: false,
         lines: [{ line_id: "1", amount: 100.0, account_name: "4000", entity_name: "Nobody At All" }],
-      }),
+      })),
       /Line 1: Vendor not found/
     );
   });
@@ -295,7 +302,7 @@ describe("edit_deposit line entity", () => {
 describe("journal entry line entity", () => {
   it("nests the ref in a Type/EntityRef pair, not a flat ReferenceType", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateJournalEntry(client, {
+    await handleCreateJournalEntry(client, oneRecord({
       txn_date: "2026-01-15",
       draft: false,
       lines: [
@@ -307,7 +314,7 @@ describe("journal entry line entity", () => {
         },
         { amount: 100.0, posting_type: "Credit", account_name: "1234" },
       ],
-    });
+    }));
 
     const detail = linesOf(sent.created[0])[0].JournalEntryLineDetail;
     assert.deepEqual(detail.Entity, {
@@ -320,7 +327,7 @@ describe("journal entry line entity", () => {
 
   it("carries the entity type through for customers and employees", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateJournalEntry(client, {
+    await handleCreateJournalEntry(client, oneRecord({
       txn_date: "2026-01-15",
       draft: false,
       lines: [
@@ -339,7 +346,7 @@ describe("journal entry line entity", () => {
           entity_type: "Customer",
         },
       ],
-    });
+    }));
 
     const lines = linesOf(sent.created[0]);
     assert.deepEqual(lines[0].JournalEntryLineDetail.Entity, {
@@ -354,14 +361,14 @@ describe("journal entry line entity", () => {
 
   it("preserves an existing line entity through an amount-only edit", async () => {
     const { client, sent } = fakeClient(JE_WITH_ENTITY);
-    await handleEditJournalEntry(client, {
+    await handleEditJournalEntry(client, oneRecord({
       id: "600",
       draft: false,
       lines: [
         { line_id: "0", amount: 250.0 },
         { line_id: "1", amount: 250.0 },
       ],
-    });
+    }));
 
     const detail = linesOf(sent.updated[0])[0].JournalEntryLineDetail;
     assert.deepEqual(detail.Entity, {
@@ -372,7 +379,7 @@ describe("journal entry line entity", () => {
 
   it("sets an entity on a line added by an edit", async () => {
     const { client, sent } = fakeClient(JE_WITH_ENTITY);
-    await handleEditJournalEntry(client, {
+    await handleEditJournalEntry(client, oneRecord({
       id: "600",
       draft: false,
       lines: [
@@ -385,7 +392,7 @@ describe("journal entry line entity", () => {
           entity_type: "Customer",
         },
       ],
-    });
+    }));
 
     const added = linesOf(sent.updated[0])[2];
     assert.deepEqual(added.JournalEntryLineDetail.Entity, {
@@ -396,11 +403,11 @@ describe("journal entry line entity", () => {
 
   it("clears a line entity when entity_name is empty", async () => {
     const { client, sent } = fakeClient(JE_WITH_ENTITY);
-    await handleEditJournalEntry(client, {
+    await handleEditJournalEntry(client, oneRecord({
       id: "600",
       draft: false,
       lines: [{ line_id: "0", entity_name: "" }],
-    });
+    }));
 
     const detail = linesOf(sent.updated[0])[0].JournalEntryLineDetail;
     assert.equal("Entity" in detail, false);
@@ -410,7 +417,7 @@ describe("journal entry line entity", () => {
 describe("expense payee and line customer", () => {
   it("keeps the header EntityRef type PascalCase, unlike a deposit line", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateExpense(client, {
+    await handleCreateExpense(client, oneRecord({
       payment_type: "Check",
       payment_account: "1000",
       txn_date: "2026-01-15",
@@ -418,7 +425,7 @@ describe("expense payee and line customer", () => {
       entity_name: "Pat Example",
       entity_type: "Employee",
       lines: [{ amount: 100.0, account_name: "6000" }],
-    });
+    }));
 
     const body = sent.created[0] as Record<string, unknown>;
     assert.deepEqual(body.EntityRef, { value: "40", name: "Pat Example", type: "Employee" });
@@ -426,14 +433,14 @@ describe("expense payee and line customer", () => {
 
   it("still resolves the payee against vendors when entity_type is omitted", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateExpense(client, {
+    await handleCreateExpense(client, oneRecord({
       payment_type: "Check",
       payment_account: "1000",
       txn_date: "2026-01-15",
       draft: false,
       entity_name: "Acme Supply Co",
       lines: [{ amount: 100.0, account_name: "6000" }],
-    });
+    }));
 
     const body = sent.created[0] as Record<string, unknown>;
     assert.deepEqual(body.EntityRef, { value: "20", name: "Acme Supply Co", type: "Vendor" });
@@ -441,13 +448,13 @@ describe("expense payee and line customer", () => {
 
   it("attributes a line to a customer without queuing it for re-invoicing", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateExpense(client, {
+    await handleCreateExpense(client, oneRecord({
       payment_type: "Check",
       payment_account: "1000",
       txn_date: "2026-01-15",
       draft: false,
       lines: [{ amount: 100.0, account_name: "6000", customer_name: "Northwind Trading" }],
-    });
+    }));
 
     const detail = linesOf(sent.created[0])[0].AccountBasedExpenseLineDetail;
     assert.deepEqual(detail.CustomerRef, { value: "30", name: "Northwind Trading" });
@@ -458,12 +465,12 @@ describe("expense payee and line customer", () => {
 describe("bill line customer", () => {
   it("sets CustomerRef on the line detail", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateBill(client, {
+    await handleCreateBill(client, oneRecord({
       vendor_name: "Acme Supply Co",
       txn_date: "2026-01-15",
       draft: false,
       lines: [{ amount: 100.0, account_name: "6000", customer_name: "Northwind Trading" }],
-    });
+    }));
 
     const detail = linesOf(sent.created[0])[0].AccountBasedExpenseLineDetail;
     assert.deepEqual(detail.CustomerRef, { value: "30", name: "Northwind Trading" });
@@ -472,12 +479,12 @@ describe("bill line customer", () => {
 
   it("leaves the line detail alone when no customer is named", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateBill(client, {
+    await handleCreateBill(client, oneRecord({
       vendor_name: "Acme Supply Co",
       txn_date: "2026-01-15",
       draft: false,
       lines: [{ amount: 100.0, account_name: "6000" }],
-    });
+    }));
 
     const detail = linesOf(sent.created[0])[0].AccountBasedExpenseLineDetail;
     assert.equal("CustomerRef" in detail, false);

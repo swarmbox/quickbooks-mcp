@@ -1281,6 +1281,53 @@ in `_meta.fileName`, because the MCP SDK strips `name` from the resource.
 - Payment, VendorCredit, BillPayment and the other transaction types were not
   probed.
 
+## Batch Writes
+
+`POST /v3/company/{realm}/batch` carries several creates, updates and deletes in one request. The write tools use it for two or more records (`src/client/batch.ts`, `src/tools/records.ts`).
+
+### Verified QuickBooks facts
+
+Read from Intuit's own pages on 2026-12-08 (the Batch reference and "API call limits and throttles" on developer.intuit.com, through a logged-in browser), corroborated by node-quickbooks 2.0.50 (`QuickBooks.prototype.batch`, documented cap 30) and the .NET and Python SDKs:
+
+| Fact                   | Value                                                                                                                           |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Items per request      | 30 recommended maximum                                                                                                          |
+| Batch throttle         | 40 batch requests per minute per realm and app; 120 per minute per realm; HTTP 429 means wait 60 s                              |
+| Direct throttle        | 500 requests per minute and 10 per second per realm                                                                             |
+| Timeout                | any request longer than 45 s times out                                                                                          |
+| Order and dependencies | execution order is not guaranteed; an item cannot depend on another in the same batch                                           |
+| Authentication         | once for the whole batch                                                                                                        |
+| Update item            | entity with `Id`, `SyncToken`, `sparse: true`, `operation: "update"`                                                            |
+| Delete item            | entity with `Id` and `SyncToken` only, `operation: "delete"`                                                                      |
+| Void                   | `operation: "update"` with `optionsData: "void"`                                                                                  |
+| Response               | `BatchItemResponse[]`, each with its `bId` and either the entity or `Fault { type, Error[{ Message, code, Detail, element }] }`     |
+
+### Sandbox probe (2026-12-08)
+
+Run against the sandbox test company with invented journal entries; all created entities were deleted afterwards, verified by a follow-up query.
+
+| Probe                                   | Observed                                                                                               |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| 31 items                                | HTTP 400, top-level `ValidationFault` 1040 "Batch Limit is 30 BatchItemRequests"; whole batch rejected |
+| 2 valid creates and 1 bad account ref   | HTTP 200; two saved entities and one per-item `ValidationFault` 2500 "Invalid Reference Id"            |
+| Sparse update in a batch                | works; SyncToken 0 to 1; lines kept                                                                    |
+| The same update with the old SyncToken  | HTTP 200; per-item 5010 "Stale Object Error"                                                           |
+| Invalid `operation`, or malformed body  | HTTP 400, top-level 2010 Fault; nothing created                                                        |
+| Bad token                               | HTTP 401, empty body                                                                                   |
+| Duplicate `bId`s                        | accepted, both processed (the runner's `bId`s are indexes, so never duplicated)                         |
+| Empty `BatchItemRequest`                | HTTP 200, empty response                                                                               |
+| Attachable create and delete in a batch | both work                                                                                              |
+| 30 creates, then 30 deletes             | about 2.3 s each, far under the 45 s timeout                                                           |
+| The same `requestid` sent twice         | the second POST returned the first response (same Id) and created nothing                              |
+
+### How the write tools use this
+
+- Every batch carries a fresh `requestid`. A network error or a 5xx is resent once with the same `requestid` and body, which is safe only because of that replay behavior. Direct (single-record) writes send no `requestid` and are never resent.
+- node-quickbooks' `batch` method cannot send a `requestid`, so the server posts through `qboSend` (`src/client/rest.ts`).
+- Each item's `bId` is its record index, and responses are matched by it because order is not guaranteed.
+- A 4xx with a top-level Fault on the first attempt marks every record failed. A 401, a 429, a 4xx without a Fault, a resend that does not succeed, and a `bId` missing from the response are **unknown**: the caller is told to check QuickBooks before resending.
+- Fault text reaches output only through `formatQboError`.
+
 ## References
 
 - [Data Queries - Intuit Developer](https://developer.intuit.com/app/developer/qbo/docs/learn/explore-the-quickbooks-online-api/data-queries)

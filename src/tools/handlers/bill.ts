@@ -33,6 +33,8 @@ import {
   type TermRef,
 } from "../../client/index.js";
 import { buildQboUrl, formatDollars, sumCents, outputReport, formatUpdateResult, addDays, isIsoDate } from "../../utils/index.js";
+import { runRecords } from "../records.js";
+import type { RecordPlan, RecordsArgs, RecordSpec, ToolResult } from "../records.js";
 
 interface PlannedDueDate {
   date?: string;   // DueDate to send; undefined omits the key
@@ -78,28 +80,26 @@ function planDueDate(given: string | undefined, term: TermRef | undefined, txnDa
 // Append a planned annotation to a Due Date value, adding no space when empty.
 const withNote = (value: string, note: string): string => (note ? `${value} ${note}` : value);
 
-export async function handleCreateBill(
-  client: QuickBooks,
-  args: {
-    vendor_name?: string;
-    vendor_id?: string;
-    txn_date: string;
-    due_date?: string;
-    sales_term_ref?: string;
-    department_name?: string;
-    department_id?: string;
-    ap_account?: string;
-    memo?: string;
-    doc_number?: string;
-    lines: ExpenseLineInput[];
-    draft?: boolean;
-  }
-): Promise<{ content: Array<{ type: string; text: string }> }> {
+type CreateBillRecord = {
+  vendor_name?: string;
+  vendor_id?: string;
+  txn_date: string;
+  due_date?: string;
+  sales_term_ref?: string;
+  department_name?: string;
+  department_id?: string;
+  ap_account?: string;
+  memo?: string;
+  doc_number?: string;
+  lines: ExpenseLineInput[];
+};
+
+async function planCreateBill(client: QuickBooks, record: CreateBillRecord): Promise<RecordPlan> {
   const {
     vendor_name, vendor_id, txn_date, due_date, sales_term_ref,
     department_name, department_id, ap_account,
-    memo, doc_number, lines, draft = true,
-  } = args;
+    memo, doc_number, lines,
+  } = record;
 
   if (!lines || lines.length === 0) {
     throw new Error("At least one line is required");
@@ -162,8 +162,8 @@ export async function handleCreateBill(
     Line: resolvedLines.map(expenseLinePayload),
   };
 
-  if (draft) {
-    const preview = [
+  const preview = (): string => {
+    return [
       "DRAFT - Bill Preview",
       "",
       `Vendor: ${vendorRef.name}`,
@@ -181,35 +181,48 @@ export async function handleCreateBill(
       "",
       "Set draft=false to create this bill.",
     ].join("\n");
-
-    return {
-      content: [{ type: "text", text: preview }],
-    };
-  }
-
-  // Create the bill
-  const result = await promisifyWrite<unknown>((cb) =>
-    client.createBill(billObject, cb)
-  ) as { Id: string; DocNumber?: string };
-
-  const qboUrl = buildQboUrl("bill", "txnId", result.Id);
-
-  const response = [
-    "Bill Created!",
-    "",
-    `Vendor: ${vendorRef.name}`,
-    `Ref no.: ${result.DocNumber || "(auto-assigned)"}`,
-    `Date: ${txn_date}`,
-    `Due Date: ${due.date || "(none)"}`,
-    `Terms: ${termRef?.name || "(none)"}`,
-    `Total: $${formatDollars(totalCents)}`,
-    "",
-    `View in QuickBooks: ${qboUrl}`,
-  ].join("\n");
-
-  return {
-    content: [{ type: "text", text: response }],
   };
+
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.createBill(billObject, cb)
+    ) as Promise<Record<string, unknown>>;
+
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as { Id: string; DocNumber?: string };
+
+    const qboUrl = buildQboUrl("bill", "txnId", result.Id);
+
+    const response = [
+      "Bill Created!",
+      "",
+      `Vendor: ${vendorRef.name}`,
+      `Ref no.: ${result.DocNumber || "(auto-assigned)"}`,
+      `Date: ${txn_date}`,
+      `Due Date: ${due.date || "(none)"}`,
+      `Terms: ${termRef?.name || "(none)"}`,
+      `Total: $${formatDollars(totalCents)}`,
+      "",
+      `View in QuickBooks: ${qboUrl}`,
+    ].join("\n");
+
+    return { text: response };
+  };
+
+  const identify = () => `Bill of $${formatDollars(totalCents)} from ${vendorRef.name} on ${txn_date}`;
+
+  return { body: billObject, preview, send, report, identify };
+}
+
+const createBillSpec: RecordSpec<CreateBillRecord> = {
+  entity: "Bill",
+  operation: "create",
+  gate: "draft",
+  plan: planCreateBill,
+};
+
+export function handleCreateBill(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, createBillSpec);
 }
 
 export async function handleGetBill(
@@ -265,22 +278,20 @@ export async function handleGetBill(
   return outputReport(`bill-${bill.Id}`, bill, lines.join('\n'));
 }
 
-export async function handleEditBill(
-  client: QuickBooks,
-  args: {
-    id: string;
-    vendor_name?: string;
-    txn_date?: string;
-    due_date?: string;
-    sales_term_ref?: string;
-    memo?: string;
-    department_name?: string;
-    doc_number?: string;
-    lines?: ExpenseLineChange[];
-    draft?: boolean;
-  }
-): Promise<{ content: Array<{ type: string; text: string }> }> {
-  const { id, vendor_name, txn_date, due_date, sales_term_ref, memo, department_name, doc_number, lines: lineChanges, draft = true } = args;
+type EditBillRecord = {
+  id: string;
+  vendor_name?: string;
+  txn_date?: string;
+  due_date?: string;
+  sales_term_ref?: string;
+  memo?: string;
+  department_name?: string;
+  doc_number?: string;
+  lines?: ExpenseLineChange[];
+};
+
+async function planEditBill(client: QuickBooks, record: EditBillRecord): Promise<RecordPlan> {
+  const { id, vendor_name, txn_date, due_date, sales_term_ref, memo, department_name, doc_number, lines: lineChanges } = record;
 
   // Fetch current Bill
   const current = await promisify<unknown>((cb) =>
@@ -342,7 +353,7 @@ export async function handleEditBill(
 
   const qboUrl = buildQboUrl("bill", "txnId", id);
 
-  if (draft) {
+  const preview = async (): Promise<string> => {
     const previewLines: string[] = [
       'DRAFT - Bill Edit Preview',
       '',
@@ -384,16 +395,32 @@ export async function handleEditBill(
     previewLines.push('');
     previewLines.push('Set draft=false to apply these changes.');
 
-    return {
-      content: [{ type: "text", text: previewLines.join('\n') }],
-    };
-  }
-
-  const result = await promisifyWrite<unknown>((cb) =>
-    client.updateBill(updated, cb)
-  ) as { Id: string; SyncToken: string };
-
-  return {
-    content: [{ type: "text", text: formatUpdateResult("Bill", id, current.SyncToken, result.SyncToken, qboUrl) }],
+    return previewLines.join('\n');
   };
+
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.updateBill(updated, cb)
+    ) as Promise<Record<string, unknown>>;
+
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as { Id: string; SyncToken: string };
+
+    return { text: formatUpdateResult("Bill", id, current.SyncToken, result.SyncToken, qboUrl) };
+  };
+
+  const identify = () => `Bill ID ${id}`;
+
+  return { body: updated, preview, send, report, identify };
+}
+
+const editBillSpec: RecordSpec<EditBillRecord> = {
+  entity: "Bill",
+  operation: "update",
+  gate: "draft",
+  plan: planEditBill,
+};
+
+export function handleEditBill(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, editBillSpec);
 }

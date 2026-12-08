@@ -12,10 +12,16 @@ import assert from "node:assert/strict";
 import type QuickBooks from "node-quickbooks";
 
 import { clearLookupCache } from "../../src/client/index.js";
-import { handleCreateDeposit, handleEditDeposit } from "../../src/tools/handlers/deposit.js";
+import * as depositHandlers from "../../src/tools/handlers/deposit.js";
+import type { RecordsArgs, ToolResult } from "../../src/tools/records.js";
 import { departmentFinders } from "./department-fixtures.js";
+import { oneRecord } from "./records-helpers.js";
 
 type Callback<T> = (err: unknown, result: T) => void;
+type RecordsHandler = (client: QuickBooks, args: RecordsArgs) => Promise<ToolResult>;
+
+const handleCreateDeposit = depositHandlers.handleCreateDeposit as unknown as RecordsHandler;
+const handleEditDeposit = depositHandlers.handleEditDeposit as unknown as RecordsHandler;
 
 const ACCOUNTS = [
   { Id: "12", Name: "Checking", FullyQualifiedName: "Checking", AcctNum: "1000" },
@@ -71,7 +77,7 @@ beforeEach(() => {
 describe("deposit header department", () => {
   it("deposit-edit-blank-department-clears: blank department_name sends { value: '' }", async () => {
     const { client, sent } = fakeClient();
-    await handleEditDeposit(client, { id: "700", department_name: "", draft: false });
+    await handleEditDeposit(client, oneRecord({ id: "700", department_name: "", draft: false }));
     assert.equal(sent.updated.length, 1);
     assert.deepEqual(sent.updated[0].DepartmentRef, { value: "" });
     assert.deepEqual(sent.updated[0].DepositToAccountRef, { value: "12", name: "Checking" });
@@ -80,7 +86,7 @@ describe("deposit header department", () => {
 
   it("deposit-edit-omitted-department-keeps: memo-only edit has no DepartmentRef key", async () => {
     const { client, sent } = fakeClient();
-    await handleEditDeposit(client, { id: "700", memo: "new", draft: false });
+    await handleEditDeposit(client, oneRecord({ id: "700", memo: "new", draft: false }));
     assert.equal(sent.updated.length, 1);
     assert.equal("DepartmentRef" in sent.updated[0], false);
     assert.equal(sent.updated[0].PrivateNote, "new");
@@ -88,20 +94,20 @@ describe("deposit header department", () => {
 
   it("deposit-edit-clear-preview: preview shows North → (none)", async () => {
     const { client, sent } = fakeClient();
-    const result = await handleEditDeposit(client, { id: "700", department_name: "", draft: true });
+    const result = await handleEditDeposit(client, oneRecord({ id: "700", department_name: "", draft: true }));
     assert.equal(sent.updated.length, 0);
     assert.match(result.content[0].text, /Department: North → \(none\)/);
   });
 
   it("deposit-create-whitespace-department-none: one-space department_name leaves DepartmentRef out", async () => {
     const { client, sent } = fakeClient();
-    await handleCreateDeposit(client, {
+    await handleCreateDeposit(client, oneRecord({
       deposit_to_account: "Checking",
       txn_date: "2026-01-15",
       lines: [{ amount: 100, account_name: "Sales" }],
       department_name: " ",
       draft: false,
-    });
+    }));
     assert.equal(sent.created.length, 1);
     assert.equal("DepartmentRef" in sent.created[0], false);
   });

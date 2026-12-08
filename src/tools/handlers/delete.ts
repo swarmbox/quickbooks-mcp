@@ -3,10 +3,13 @@
 import QuickBooks from "node-quickbooks";
 import { promisify, promisifyWrite } from "../../client/index.js";
 import { formatDollars, toCents } from "../../utils/index.js";
+import { runRecords, type RecordPlan, type RecordSpec, type RecordsArgs, type ToolResult } from "../records.js";
 
 type EntityType = "journal_entry" | "bill" | "invoice" | "deposit" | "sales_receipt" | "expense" | "vendor_credit" | "bill_payment" | "purchase_order" | "attachable";
 
 interface EntityConfig {
+  /** QuickBooks resource name, which a batch delete sends the body under. */
+  resource: string;
   getMethod: string;
   deleteMethod: string;
   label: string;
@@ -15,6 +18,7 @@ interface EntityConfig {
 
 const ENTITY_CONFIG: Record<EntityType, EntityConfig> = {
   journal_entry: {
+    resource: "JournalEntry",
     getMethod: "getJournalEntry",
     deleteMethod: "deleteJournalEntry",
     label: "Journal Entry",
@@ -28,6 +32,7 @@ const ENTITY_CONFIG: Record<EntityType, EntityConfig> = {
     },
   },
   bill: {
+    resource: "Bill",
     getMethod: "getBill",
     deleteMethod: "deleteBill",
     label: "Bill",
@@ -43,6 +48,7 @@ const ENTITY_CONFIG: Record<EntityType, EntityConfig> = {
     },
   },
   invoice: {
+    resource: "Invoice",
     getMethod: "getInvoice",
     deleteMethod: "deleteInvoice",
     label: "Invoice",
@@ -59,6 +65,7 @@ const ENTITY_CONFIG: Record<EntityType, EntityConfig> = {
     },
   },
   deposit: {
+    resource: "Deposit",
     getMethod: "getDeposit",
     deleteMethod: "deleteDeposit",
     label: "Deposit",
@@ -72,6 +79,7 @@ const ENTITY_CONFIG: Record<EntityType, EntityConfig> = {
     },
   },
   sales_receipt: {
+    resource: "SalesReceipt",
     getMethod: "getSalesReceipt",
     deleteMethod: "deleteSalesReceipt",
     label: "Sales Receipt",
@@ -86,6 +94,7 @@ const ENTITY_CONFIG: Record<EntityType, EntityConfig> = {
     },
   },
   expense: {
+    resource: "Purchase",
     getMethod: "getPurchase",
     deleteMethod: "deletePurchase",
     label: "Expense",
@@ -101,6 +110,7 @@ const ENTITY_CONFIG: Record<EntityType, EntityConfig> = {
     },
   },
   bill_payment: {
+    resource: "BillPayment",
     getMethod: "getBillPayment",
     deleteMethod: "deleteBillPayment",
     label: "Bill Payment",
@@ -116,6 +126,7 @@ const ENTITY_CONFIG: Record<EntityType, EntityConfig> = {
     },
   },
   vendor_credit: {
+    resource: "VendorCredit",
     getMethod: "getVendorCredit",
     deleteMethod: "deleteVendorCredit",
     label: "Vendor Credit",
@@ -130,6 +141,7 @@ const ENTITY_CONFIG: Record<EntityType, EntityConfig> = {
     },
   },
   purchase_order: {
+    resource: "PurchaseOrder",
     getMethod: "getPurchaseOrder",
     deleteMethod: "deletePurchaseOrder",
     label: "Purchase Order",
@@ -145,6 +157,7 @@ const ENTITY_CONFIG: Record<EntityType, EntityConfig> = {
     },
   },
   attachable: {
+    resource: "Attachable",
     getMethod: "getAttachable",
     deleteMethod: "deleteAttachable",
     label: "Attachment",
@@ -157,6 +170,11 @@ const ENTITY_CONFIG: Record<EntityType, EntityConfig> = {
 };
 
 const VALID_TYPES = Object.keys(ENTITY_CONFIG).join(", ");
+
+/** The delete_entity call, as another tool's result tells the caller to make it. */
+export function deleteEntityCall(entityType: EntityType, id: string): string {
+  return `delete_entity (records: [{ entity_type: "${entityType}", id: "${id}" }], confirm: true)`;
+}
 
 /**
  * The body QBO wants for `?operation=delete`: the Id and the SyncToken, nothing
@@ -188,16 +206,19 @@ export function buildDeleteBody(entity: Record<string, unknown> | undefined, id:
   return { Id: entityId, SyncToken: syncToken };
 }
 
-export async function handleDeleteEntity(
-  client: QuickBooks,
-  args: { entity_type: string; id: string; confirm?: boolean }
-): Promise<{ content: Array<{ type: string; text: string }> }> {
-  const { entity_type, id, confirm = false } = args;
+type DeleteRecord = { entity_type: string; id: string };
 
-  const config = ENTITY_CONFIG[entity_type as EntityType];
+function configFor(entityType: string): EntityConfig {
+  const config = ENTITY_CONFIG[entityType as EntityType];
   if (!config) {
-    throw new Error(`Invalid entity_type "${entity_type}". Must be one of: ${VALID_TYPES}`);
+    throw new Error(`Invalid entity_type "${entityType}". Must be one of: ${VALID_TYPES}`);
   }
+  return config;
+}
+
+async function planDeleteEntity(client: QuickBooks, record: DeleteRecord): Promise<RecordPlan> {
+  const { entity_type, id } = record;
+  const config = configFor(entity_type);
 
   // Both paths need the entity: the preview to describe it, the delete to read
   // its SyncToken. One read serves whichever path runs.
@@ -205,26 +226,35 @@ export async function handleDeleteEntity(
     (client as any)[config.getMethod](id, cb)
   );
 
-  if (!confirm) {
+  // The minimal body, so node-quickbooks forwards it untouched instead of
+  // re-reading and echoing the full entity.
+  const body = buildDeleteBody(entity, id, config.label);
+
+  const preview = (): string => {
     const summary = config.formatSummary(entity);
-    return {
-      content: [{
-        type: "text",
-        text: `${summary}\n\nThis will permanently delete this ${config.label.toLowerCase()}. Call again with confirm=true to delete.`,
-      }],
-    };
-  }
-
-  // Execute delete against the minimal body, so node-quickbooks forwards it
-  // untouched instead of re-reading and echoing the full entity.
-  await promisifyWrite<unknown>((cb) =>
-    (client as any)[config.deleteMethod](buildDeleteBody(entity, id, config.label), cb)
-  );
-
-  return {
-    content: [{
-      type: "text",
-      text: `Deleted ${config.label} #${id}.`,
-    }],
+    return `${summary}\n\nThis will permanently delete this ${config.label.toLowerCase()}. Call again with confirm=true to delete.`;
   };
+
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<Record<string, unknown>>((cb) =>
+      (qb as any)[config.deleteMethod](body, cb)
+    );
+
+  const report = () => ({ text: `Deleted ${config.label} #${id}.` });
+
+  const identify = () => `${config.label} #${id}`;
+
+  return { body, preview, send, report, identify };
+}
+
+const deleteEntitySpec: RecordSpec<DeleteRecord> = {
+  entity: (record) => configFor(record.entity_type).resource,
+  operation: "delete",
+  gate: "confirm",
+  plan: planDeleteEntity,
+};
+
+/** delete_entity: one or several entities, of any supported types (see runRecords). */
+export function handleDeleteEntity(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, deleteEntitySpec);
 }

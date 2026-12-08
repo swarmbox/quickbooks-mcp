@@ -595,8 +595,8 @@ describe("convert_expense_to_bill_payment — arguments", () => {
 // ---------------------------------------------------------------------------
 
 const BP_URL = buildQboUrl("billpayment", "txnId", "950");
-const DELETE_BILL_PAYMENT = 'delete_entity (entity_type "bill_payment", id "950", confirm true)';
-const DELETE_EXPENSE_750 = 'delete_entity (entity_type "expense", id "750", confirm true)';
+const DELETE_BILL_PAYMENT = 'delete_entity (records: [{ entity_type: "bill_payment", id: "950" }], confirm: true)';
+const DELETE_EXPENSE_750 = 'delete_entity (records: [{ entity_type: "expense", id: "750" }], confirm: true)';
 
 /** Run the handler with draft false on `fake`. */
 async function commitOn(fake: FakeClient, args: Omit<Args, "draft">): Promise<Result> {

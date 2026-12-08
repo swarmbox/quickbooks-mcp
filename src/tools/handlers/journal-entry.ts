@@ -26,6 +26,8 @@ import {
   outputReport,
   formatUpdateResult,
 } from "../../utils/index.js";
+import { runRecords } from "../records.js";
+import type { RecordPlan, RecordsArgs, RecordSpec, ToolResult } from "../records.js";
 
 interface JournalEntryLine extends ClassLineInput, DepartmentInput {
   account_id?: string;
@@ -89,17 +91,15 @@ function formatLineEntity(entity: JournalEntryLineEntity | undefined): string {
   return name ? ` <${entity.Type}: ${name}>` : "";
 }
 
-export async function handleCreateJournalEntry(
-  client: QuickBooks,
-  args: {
-    txn_date: string;
-    memo?: string;
-    lines: JournalEntryLine[];
-    draft?: boolean;
-    doc_number?: string;
-  }
-): Promise<{ content: Array<{ type: string; text: string }> }> {
-  const { txn_date, memo, lines: rawLines, draft = true, doc_number } = args;
+type CreateJournalEntryRecord = {
+  txn_date: string;
+  memo?: string;
+  lines: JournalEntryLine[];
+  doc_number?: string;
+};
+
+async function planCreateJournalEntry(client: QuickBooks, record: CreateJournalEntryRecord): Promise<RecordPlan> {
+  const { txn_date, memo, lines: rawLines, doc_number } = record;
 
   // Defensive: MCP transports may deliver arrays as JSON strings
   const lines: JournalEntryLine[] = typeof rawLines === "string" ? JSON.parse(rawLines) : rawLines;
@@ -196,14 +196,14 @@ export async function handleCreateJournalEntry(
     }))
   };
 
-  if (draft) {
+  const preview = (): string => {
     // Preview mode - return what would be created
     const formatAccount = (l: typeof resolvedLines[0]) => {
       const num = l.account_num ? `${l.account_num} ` : "";
       return `${num}${l.account_name || l.account_id}`;
     };
 
-    const preview = [
+    return [
       "DRAFT - Journal Entry Preview",
       "",
       `Date: ${txn_date}`,
@@ -220,33 +220,48 @@ export async function handleCreateJournalEntry(
         ? "Set draft=false to create this entry."
         : "Set draft=false to create this entry, or specify doc_number to set the journal number."
     ].join("\n");
-
-    return {
-      content: [{ type: "text", text: preview }],
-    };
-  }
+  };
 
   // Create the entry
-  const result = await promisifyWrite<unknown>((cb) =>
-    client.createJournalEntry(journalEntry, cb)
-  ) as { Id: string; DocNumber?: string };
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.createJournalEntry(journalEntry, cb)
+    ) as Promise<Record<string, unknown>>;
 
-  // Build QuickBooks URL
-  const qboUrl = buildQboUrl("journal", "txnId", result.Id);
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as { Id: string; DocNumber?: string };
 
-  const response = [
-    "Journal Entry Created!",
-    "",
-    `Journal no.: ${result.DocNumber || "(auto-assigned)"}`,
-    `Date: ${txn_date}`,
-    `Total: $${formatDollars(totalDebitsCents)}`,
-    "",
-    `View in QuickBooks: ${qboUrl}`
-  ].join("\n");
+    // Build QuickBooks URL
+    const qboUrl = buildQboUrl("journal", "txnId", result.Id);
 
-  return {
-    content: [{ type: "text", text: response }],
+    const response = [
+      "Journal Entry Created!",
+      "",
+      `Journal no.: ${result.DocNumber || "(auto-assigned)"}`,
+      `Date: ${txn_date}`,
+      `Total: $${formatDollars(totalDebitsCents)}`,
+      "",
+      `View in QuickBooks: ${qboUrl}`
+    ].join("\n");
+
+    return { text: response };
   };
+
+  const identify = () =>
+    `Journal Entry ${doc_number || "(auto-assign)"} dated ${txn_date}, $${formatDollars(totalDebitsCents)}`;
+
+  return { body: journalEntry, preview, send, report, identify };
+}
+
+const createJournalEntrySpec: RecordSpec<CreateJournalEntryRecord> = {
+  entity: "JournalEntry",
+  operation: "create",
+  gate: "draft",
+  plan: planCreateJournalEntry,
+};
+
+export function handleCreateJournalEntry(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, createJournalEntrySpec);
 }
 
 export async function handleGetJournalEntry(
@@ -301,18 +316,16 @@ export async function handleGetJournalEntry(
   return outputReport(`journal-entry-${je.Id}`, je, lines.join('\n'));
 }
 
-export async function handleEditJournalEntry(
-  client: QuickBooks,
-  args: {
-    id: string;
-    txn_date?: string;
-    memo?: string;
-    doc_number?: string;
-    lines?: JournalEntryLineChange[];
-    draft?: boolean;
-  }
-): Promise<{ content: Array<{ type: string; text: string }> }> {
-  const { id, txn_date, memo, doc_number, lines: rawLineChanges, draft = true } = args;
+type EditJournalEntryRecord = {
+  id: string;
+  txn_date?: string;
+  memo?: string;
+  doc_number?: string;
+  lines?: JournalEntryLineChange[];
+};
+
+async function planEditJournalEntry(client: QuickBooks, record: EditJournalEntryRecord): Promise<RecordPlan> {
+  const { id, txn_date, memo, doc_number, lines: rawLineChanges } = record;
 
   // Defensive: MCP transports may deliver arrays as JSON strings
   const lineChanges: JournalEntryLineChange[] | undefined =
@@ -477,7 +490,7 @@ export async function handleEditJournalEntry(
 
   const qboUrl = buildQboUrl("journal", "txnId", id);
 
-  if (draft) {
+  const preview = (): string => {
     // Preview mode
     const previewLines: string[] = [
       'DRAFT - Journal Entry Edit Preview',
@@ -508,17 +521,33 @@ export async function handleEditJournalEntry(
     previewLines.push('');
     previewLines.push('Set draft=false to apply these changes.');
 
-    return {
-      content: [{ type: "text", text: previewLines.join('\n') }],
-    };
-  }
+    return previewLines.join('\n');
+  };
 
   // Apply the update
-  const result = await promisifyWrite<unknown>((cb) =>
-    client.updateJournalEntry(updated, cb)
-  ) as { Id: string; SyncToken: string };
+  const send = (qb: QuickBooks) =>
+    promisifyWrite<unknown>((cb) =>
+      qb.updateJournalEntry(updated, cb)
+    ) as Promise<Record<string, unknown>>;
 
-  return {
-    content: [{ type: "text", text: formatUpdateResult("Journal Entry", id, current.SyncToken, result.SyncToken, qboUrl) }],
+  const report = (saved: Record<string, unknown>) => {
+    const result = saved as { Id: string; SyncToken: string };
+
+    return { text: formatUpdateResult("Journal Entry", id, current.SyncToken, result.SyncToken, qboUrl) };
   };
+
+  const identify = () => `Journal Entry ID ${id}`;
+
+  return { body: updated, preview, send, report, identify };
+}
+
+const editJournalEntrySpec: RecordSpec<EditJournalEntryRecord> = {
+  entity: "JournalEntry",
+  operation: "update",
+  gate: "draft",
+  plan: planEditJournalEntry,
+};
+
+export function handleEditJournalEntry(client: QuickBooks, args: RecordsArgs): Promise<ToolResult> {
+  return runRecords(client, args, editJournalEntrySpec);
 }

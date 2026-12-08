@@ -88,6 +88,8 @@ src/
     ├── definitions.ts # All tool schema definitions (single file)
     ├── index.ts       # Tool registry, handler map, auth retry dispatcher
     ├── access.ts      # QBO_READ_ONLY / QBO_ENABLED_TOOLS resolver (pure)
+    ├── records.ts     # runRecords: plan, check, preview or send for records-shaped write tools
+    ├── validate.ts    # Argument validation against the tool schemas
     └── handlers/      # One file per tool (or per entity group)
 ```
 
@@ -117,6 +119,10 @@ All write operations (create/edit) default to `draft: true`:
 - User must explicitly set `draft: false` to commit changes
 - Prevents accidental modifications to accounting data
 
+`delete_entity` gates on `confirm: true` instead.
+
+The transaction creates and edits and `delete_entity` take `{ records: [record, ...], draft }` (`confirm` for deletes), 1 to 30 records, and run through `runRecords` (`src/tools/records.ts`). It plans every record before anything is sent (4 at a time), applies the cross-record checks (duplicate ids on update/delete, plus the spec's `checkAcross`), then previews or sends. One record goes to the entity's direct endpoint; two or more go as one batch POST (`src/client/batch.ts`) with an ok, failed or unknown outcome per record. See [docs/quickbooks-api-limitations.md#batch-writes](docs/quickbooks-api-limitations.md#batch-writes).
+
 ### Account/Department Resolution
 
 Names are auto-resolved to IDs using cached lookups:
@@ -138,6 +144,18 @@ Every new tool requires changes in **4 files** plus README:
 3. **`src/tools/definitions.ts`** — Add tool schema (name, description, inputSchema, and `annotations`: a `title` plus one of the `READ`/`CREATE`/`EDIT`/`EDIT_LINES`/`DELETE`/`CONVERT`/`AUTH` hint sets defined above the array; `tests/tools/annotations.test.ts` fails without them; `readOnlyHint` decides whether the tool is exposed under `QBO_READ_ONLY`, so a wrong hint leaks a write tool into read-only projects. The one exception is `LOCAL_ONLY_TOOLS` in `src/tools/access.ts`.)
 4. **`src/tools/index.ts`** — Import handler + register in `toolHandlers.set()`
 5. **`README.md`** — Add row to Available Tools table
+
+A new transaction write tool is built batch-capable:
+
+- Declare its input with `recordsInput(noun, { properties, required }, "draft" | "confirm")` in `definitions.ts`; the properties are one record's fields, without the gate.
+- Write a `RecordSpec` (`entity`, `operation`, `gate`, `plan`, optional `checkAcross`) and export the handler as `(client, args) => runRecords(client, args, spec)`.
+- `plan(client, record)` does everything short of writing (resolve names, validate cents, read the current entity for an edit or delete) and returns a `RecordPlan`:
+  - `body`: what the direct endpoint takes, and what a batch sends.
+  - `preview()`: the draft text for this record.
+  - `send(client)`: the `promisifyWrite` call, used only for a single record. A batch never calls it, so anything the write depends on belongs in `body`.
+  - `report(saved)`: success text and post-write checks, with `isError` when a check fails.
+  - `identify()`: one line a caller can use to find the record in QuickBooks.
+- A rule that spans records goes in `checkAcross`, which returns one string per refusal.
 
 Follow the pattern of the nearest existing tool. Use `outputReport()` for any tool that returns data (handles stdio vs HTTP mode automatically).
 
@@ -178,6 +196,7 @@ column would otherwise have hidden per-department values entirely.
 | Change query behavior | `src/query/pagination.ts` |
 | Money utilities | `src/utils/money.ts` |
 | API client factory | `src/client/auth.ts` |
+| Batch writes (`postBatch`) | `src/client/batch.ts` |
 | Entities node-quickbooks doesn't wrap, and binary reads (`qboGetBinary`, PDFs) | `src/client/rest.ts` |
 | Output mode (stdio/http) | `src/utils/output.ts` |
 | Local keyfile lock, atomic write, token freshness | `src/credentials/keyfile.ts` |
